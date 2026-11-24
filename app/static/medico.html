@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="it" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GlucoPulse Medico — Backoffice Endocrinologia & Cartella Pazienti</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body class="min-h-screen flex flex-col bg-[#070b14] text-slate-100">
+
+  <!-- Top Clinical Backoffice Bar -->
+  <header class="sticky top-0 z-30 bg-slate-950/95 backdrop-blur-md border-b border-slate-800/80 px-4 md:px-6 py-3 flex flex-wrap items-center justify-between gap-3 no-print">
+    <div class="flex items-center gap-3">
+      <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-500 flex items-center justify-center font-bold text-slate-950">🩺</div>
+      <div>
+        <div class="flex items-center gap-2">
+          <h1 class="font-bold text-base md:text-lg text-white leading-none">GlucoPulse <span class="text-indigo-400">Medico</span></h1>
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">BACKOFFICE ENDOCRINOLOGIA</span>
+        </div>
+        <p class="text-[11px] text-slate-400 mt-0.5">Policlinico San Matteo • Dr.ssa Elena Conti</p>
+      </div>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-2">
+      <div class="flex bg-slate-900 border border-slate-700 rounded-xl p-0.5 text-xs">
+        <button id="med-tab-cohort" onclick="switchMedicoView('cohort')" class="px-3 py-1.5 rounded-lg bg-indigo-500/25 text-indigo-200 font-medium">🏥 Coorte & Pazienti</button>
+        <button id="med-tab-record" onclick="switchMedicoView('record')" class="px-3 py-1.5 rounded-lg text-slate-400 hover:text-white">📂 Cartella Paziente</button>
+        <button id="med-tab-ai" onclick="switchMedicoView('ai')" class="px-3 py-1.5 rounded-lg text-slate-400 hover:text-white">🤖 Assistente Medico</button>
+      </div>
+      <select id="med-days-select" onchange="refreshCohortAndRecord()" class="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-slate-200">
+        <option value="7">7 giorni</option>
+        <option value="14" selected>14 giorni</option>
+        <option value="30">30 giorni</option>
+      </select>
+      <button onclick="window.print()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200">🖨️ Stampa</button>
+    </div>
+  </header>
+
+  <main class="flex-1 p-4 md:p-6 max-w-7xl w-full mx-auto space-y-6">
+
+    <!-- VIEW 1: CUMULATIVE DASHBOARD + PATIENT LIST & SEARCH -->
+    <section id="view-cohort" class="space-y-6">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-xl font-bold text-white" id="cohort-heading">Dashboard Cumulata Istituto — Policlinico San Matteo</h2>
+          <p class="text-xs text-slate-400">KPI aggregati su tutti i pazienti monitorati, alert clinici attivi e ricerca rapida</p>
+        </div>
+        <div class="flex bg-slate-900 border border-slate-700 rounded-xl p-0.5 text-xs">
+          <button id="scope-inst" onclick="setScope('institute')" class="px-3 py-1.5 rounded-lg bg-cyan-500/20 text-cyan-300 font-medium">🏥 Tutto l'Istituto</button>
+          <button id="scope-mine" onclick="setScope('my_patients')" class="px-3 py-1.5 rounded-lg text-slate-400 hover:text-white">👨‍⚕️ I Miei Pazienti</button>
+        </div>
+      </div>
+
+      <!-- Cumulative KPIs -->
+      <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3" id="cohort-kpis"></div>
+
+      <!-- GRI Distribution Bar -->
+      <div class="glass-card p-4 flex flex-wrap items-center justify-between gap-3">
+        <span class="text-xs font-semibold text-slate-300">Distribuzione Rischio GRI (Coorte):</span>
+        <div class="flex flex-wrap gap-2 text-xs" id="gri-zone-badges"></div>
+      </div>
+
+      <!-- Search & Filter + Patients Table -->
+      <div class="glass-card p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <h3 class="text-sm font-bold text-white">Lista Pazienti & Alert Clinici</h3>
+          <div class="flex flex-wrap items-center gap-2">
+            <input id="patient-search" oninput="renderPatientsTable()" type="text" placeholder="🔍 Cerca paziente, diabete, medico, reparto..." class="w-64 bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500" />
+            <select id="patient-filter" onchange="renderPatientsTable()" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-200">
+              <option value="all">Tutti gli stati</option>
+              <option value="critical">Solo Alert Critici</option>
+              <option value="warning">Con Qualsiasi Alert</option>
+              <option value="stable">Stabili</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr class="border-b border-slate-800 text-[11px] text-slate-400 uppercase">
+                <th class="py-2 pr-3">Paziente</th>
+                <th class="py-2 px-2">Glicemia</th>
+                <th class="py-2 px-2">TIR / TITR</th>
+                <th class="py-2 px-2">TBR / CV%</th>
+                <th class="py-2 px-2">GMI / GRI</th>
+                <th class="py-2 px-2">Wearable</th>
+                <th class="py-2 px-2">Alert Paziente</th>
+                <th class="py-2 pl-2 text-right">Azione</th>
+              </tr>
+            </thead>
+            <tbody id="patients-tbody" class="divide-y divide-slate-800/70"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: FULL PATIENT RECORD (EDITABLE) -->
+    <section id="view-record" class="hidden space-y-6">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-3">
+          <button onclick="switchMedicoView('cohort')" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 no-print">← Torna alla Lista</button>
+          <div>
+            <h2 class="text-xl font-bold text-white" id="rec-title">Cartella Paziente</h2>
+            <p class="text-xs text-slate-400" id="rec-subtitle">--</p>
+          </div>
+        </div>
+        <span id="rec-live-badge" class="hidden px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">🟢 Telemetria Sensori Live</span>
+      </div>
+
+      <!-- Patient Alerts -->
+      <div id="rec-alerts-box" class="space-y-2"></div>
+
+      <!-- Sensor & Wearable Telemetry Summary -->
+      <div class="glass-card p-5 space-y-3">
+        <h3 class="text-sm font-bold text-white">📡 Dati da Sensori CGM & Smart Devices</h3>
+        <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3" id="rec-sensor-grid"></div>
+      </div>
+
+      <!-- Immediate Interpretation Clinical Charts -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div class="lg:col-span-5 glass-card p-5">
+          <h3 class="text-sm font-bold text-white mb-0.5">📈 Profilo Glicemico 24h (AGP)</h3>
+          <p class="text-[11px] text-slate-400 mb-3">Mediana (P50) e fascia P10–P90 rispetto al target 70–180 mg/dL</p>
+          <div class="h-60"><canvas id="recAgpChart"></canvas></div>
+        </div>
+        <div class="lg:col-span-3 glass-card p-5">
+          <h3 class="text-sm font-bold text-white mb-0.5">🎯 Distribuzione ATTD</h3>
+          <p class="text-[11px] text-slate-400 mb-3">TIR, TITR, TBR & TAR (%)</p>
+          <div class="h-60"><canvas id="recTirChart"></canvas></div>
+        </div>
+        <div class="lg:col-span-4 glass-card p-5">
+          <h3 class="text-sm font-bold text-white mb-0.5">🕸️ Radar Stato di Salute</h3>
+          <p class="text-[11px] text-slate-400 mb-3">Compenso glicemico, stabilità & wearable</p>
+          <div class="h-60"><canvas id="recRadarChart"></canvas></div>
+        </div>
+      </div>
+
+      <!-- Therapeutic Decision Support & Integrations -->
+      <div class="glass-card p-5 space-y-3 border-indigo-500/30">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">🧭 Supporto alle Scelte Terapeutiche & Integrazioni</h3>
+            <p class="text-[11px] text-slate-400">Indicazioni cliniche basate su KPI endocrinologici, analisi, farmaci attuali e dati wearable</p>
+          </div>
+          <div class="flex flex-wrap gap-1.5 no-print">
+            <button onclick="generateRecordAdvice('Valuta possibili integrazioni farmacologiche o nutraceutiche (es. GLP-1 RA, SGLT2i, Vitamina D, Magnesio, Fibre) per questo paziente.')" class="px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 text-[11px] font-medium">💊 Integrazioni Terapeutiche</button>
+            <button onclick="generateRecordAdvice('Suggerisci un piano di titolazione per insulina basale, rapporto I:C, ISF e timing pre-bolo.')" class="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 text-[11px] font-medium">💉 Titolazione Insulina</button>
+          </div>
+        </div>
+        <div id="rec-cdss-cards" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+      </div>
+
+      <!-- Editable Demographics & Therapy Targets + AI Therapeutic Advisor -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <form onsubmit="savePatientRecord(event)" class="lg:col-span-6 glass-card p-5 space-y-3 text-xs">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-bold text-white">✏️ Dati Clinici & Parametri Terapia (Modificabili)</h3>
+            <button type="submit" class="px-4 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-semibold transition">Salva Cartella</button>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div><label class="text-slate-400">Nome Completo</label><input id="ed-name" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white" /></div>
+            <div><label class="text-slate-400">Età</label><input id="ed-age" type="number" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white" /></div>
+            <div><label class="text-slate-400">Tipo Diabete</label><input id="ed-type" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white" /></div>
+            <div><label class="text-slate-400">Medico Curante</label><input id="ed-doc" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white" /></div>
+            <div><label class="text-slate-400">Target Min (mg/dL)</label><input id="ed-tlow" type="number" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white" /></div>
+            <div><label class="text-slate-400">Target Max (mg/dL)</label><input id="ed-thigh" type="number" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white" /></div>
+            <div><label class="text-slate-400">Rapporto I:C (1U : Xg)</label><input id="ed-ic" type="number" step="0.5" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white" /></div>
+            <div><label class="text-slate-400">ISF (mg/dL / U)</label><input id="ed-isf" type="number" step="1" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white" /></div>
+            <div><label class="text-slate-400">Basale Giornaliera (U)</label><input id="ed-basal" type="number" step="0.5" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white" /></div>
+            <div><label class="text-slate-400">Reparto / Ambulatorio</label><input id="ed-ward" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white" /></div>
+          </div>
+          <div>
+            <label class="text-slate-400">Note Cliniche & Anamnesi</label>
+            <textarea id="ed-notes" rows="3" class="mt-1 w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white" placeholder="Annotazioni cliniche del medico..."></textarea>
+          </div>
+        </form>
+
+        <!-- AI Therapeutic Advice for this Patient -->
+        <div class="lg:col-span-6 glass-card p-5 space-y-3 flex flex-col">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-sm font-bold text-white">🩺 Consigli Terapeutici AI (Ollama)</h3>
+            <div class="flex items-center gap-2">
+              <select id="rec-ollama-model" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-cyan-300"></select>
+              <button id="rec-ai-btn" onclick="generateRecordAdvice()" class="px-3 py-1.5 rounded-lg bg-gradient-to-r from-indigo-500 to-cyan-500 text-slate-950 font-semibold text-xs">✨ Analizza Paziente</button>
+            </div>
+          </div>
+          <div id="rec-ai-box" class="flex-1 bg-slate-950/80 border border-slate-800 rounded-xl p-3.5 text-xs text-slate-200 max-h-72 overflow-y-auto ai-prose">
+            Premi <strong>✨ Analizza Paziente</strong> per generare consigli terapeutici mirati su terapia insulinica, farmaci, analisi e dati dei sensori.
+          </div>
+        </div>
+      </div>
+
+      <!-- Medications & Insulin Regimen + Lab Results -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <!-- Medications -->
+        <div class="lg:col-span-6 glass-card p-5 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-bold text-white">💊 Medicinali & Terapia Insulinica</h3>
+          </div>
+          <div id="rec-meds-list" class="space-y-2 max-h-64 overflow-y-auto"></div>
+          <form onsubmit="addMedication(event)" class="pt-3 border-t border-slate-800 grid grid-cols-2 gap-2 text-xs">
+            <input id="med-name" placeholder="Farmaco / Insulina" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white" required />
+            <select id="med-cat" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white">
+              <option value="insulina_basale">Insulina Basale</option>
+              <option value="insulina_rapida">Insulina Rapida</option>
+              <option value="orale">Ipoglicemizzante Orale</option>
+              <option value="altro">Altro Farmaco</option>
+            </select>
+            <input id="med-dose" placeholder="Dosaggio (es. 18 U)" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white" required />
+            <input id="med-sched" placeholder="Orario (es. Ore 22:00)" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white" required />
+            <button type="submit" class="col-span-2 py-2 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/30 text-sky-300 font-semibold">+ Aggiungi Medicinale / Insulina</button>
+          </form>
+        </div>
+
+        <!-- Lab Analyses -->
+        <div class="lg:col-span-6 glass-card p-5 space-y-3">
+          <h3 class="text-sm font-bold text-white">🧪 Analisi di Laboratorio</h3>
+          <div id="rec-labs-list" class="space-y-2 max-h-64 overflow-y-auto"></div>
+          <form onsubmit="addLab(event)" class="pt-3 border-t border-slate-800 grid grid-cols-2 gap-2 text-xs">
+            <input id="lab-name" placeholder="Esame (es. HbA1c, eGFR)" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white" required />
+            <input id="lab-date" type="date" value="2026-11-20" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white" required />
+            <input id="lab-val" placeholder="Valore (es. 6.8)" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white" required />
+            <input id="lab-unit" placeholder="Unità (es. % o mg/dL)" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white" required />
+            <button type="submit" class="col-span-2 py-2 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-300 font-semibold">+ Aggiungi Analisi</button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: PHYSICIAN AI VIRTUAL ASSISTANT -->
+    <section id="view-ai" class="hidden space-y-4">
+      <div class="glass-card p-5 flex flex-col h-[calc(100vh-8rem)]">
+        <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
+          <div>
+            <h2 class="text-base font-bold text-white">🤖 Assistente Virtuale del Medico (Ollama)</h2>
+            <p class="text-xs text-slate-400">Interroga tutti i dati dell'ospedale, i KPI della coorte, gli alert e le cartelle cliniche</p>
+          </div>
+          <select id="ai-ollama-model" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-cyan-300"></select>
+        </div>
+
+        <div class="flex gap-2 overflow-x-auto py-2.5 shrink-0">
+          <button onclick="sendAiQuick('Quali pazienti dell\'ospedale hanno gli alert più critici oggi e perché?')" class="shrink-0 px-3 py-1.5 rounded-full bg-slate-800 hover:bg-slate-700 text-xs text-slate-200">🚨 Pazienti più critici</button>
+          <button onclick="sendAiQuick('Confronta i pazienti per GRI, TITR (70-140) e rischio ipoglicemico TBR.')" class="shrink-0 px-3 py-1.5 rounded-full bg-slate-800 hover:bg-slate-700 text-xs text-slate-200">📊 Confronto GRI & TITR</button>
+          <button onclick="sendAiQuick('Analizza la correlazione tra stress/sonno da wearable e compenso glicemico nella coorte.')" class="shrink-0 px-3 py-1.5 rounded-full bg-slate-800 hover:bg-slate-700 text-xs text-slate-200">⌚ Impatto Wearable</button>
+          <button onclick="sendAiQuick('Riassumi la cartella clinica e la terapia di Antonio Latela.')" class="shrink-0 px-3 py-1.5 rounded-full bg-slate-800 hover:bg-slate-700 text-xs text-slate-200">🩺 Focus Antonio Latela</button>
+        </div>
+
+        <div id="med-chat-messages" class="flex-1 overflow-y-auto space-y-3 py-2 pr-1 text-sm">
+          <div class="bg-slate-900/70 border border-slate-800 rounded-2xl p-4 text-xs text-slate-300 max-w-2xl">
+            👋 Benvenuta <strong>Dr.ssa Conti</strong>. Posso analizzare i dati cumulativi del Policlinico San Matteo, filtrare i pazienti critici, confrontare KPI endocrinologici o suggerire ottimizzazioni terapeutiche.
+          </div>
+        </div>
+
+        <form onsubmit="handleMedChatSubmit(event)" class="pt-3 border-t border-slate-800 flex gap-2">
+          <input id="med-chat-input" type="text" placeholder="Chiedi informazioni su pazienti, alert, KPI, analisi o terapie..." class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500" required />
+          <button id="med-chat-btn" type="submit" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-500 to-cyan-500 text-slate-950 font-semibold text-sm">Invia</button>
+        </form>
+      </div>
+    </section>
+
+  </main>
+
+  <script src="/static/medico.js"></script>
+</body>
+</html>

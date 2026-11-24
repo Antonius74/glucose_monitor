@@ -1,0 +1,681 @@
+<!DOCTYPE html>
+<html lang="it" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#070b14" />
+  <title>GlucoPulse AI — Monitoraggio CGM & Analisi Predittiva</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-annotation@3.0.1/dist/chartjs-plugin-annotation.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body class="min-h-screen flex flex-col md:flex-row pb-20 md:pb-0">
+
+  <!-- Desktop Sidebar -->
+  <aside class="hidden md:flex md:flex-col md:w-64 bg-slate-950/90 border-r border-slate-800/80 p-4 justify-between shrink-0 sticky top-0 h-screen no-print">
+    <div>
+      <div class="flex items-center gap-3 px-2 py-3 mb-6">
+        <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-500 to-emerald-500 flex items-center justify-center shadow-lg shadow-cyan-500/20">
+          <svg class="w-6 h-6 text-slate-950" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3 12h3l3-8 4 16 3-8h5" />
+          </svg>
+        </div>
+        <div>
+          <h1 class="font-bold text-lg tracking-tight text-white leading-none">GlucoPulse <span class="text-cyan-400">AI</span></h1>
+          <p class="text-xs text-slate-400 mt-1">CGM & Metabolic ML</p>
+        </div>
+      </div>
+
+      <nav class="space-y-1.5" id="desktop-nav">
+        <button data-tab="dashboard" class="nav-btn w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+          <span>📊</span> Panoramica Live
+        </button>
+        <button data-tab="analytics" class="nav-btn w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition text-slate-400 hover:bg-slate-800/60 hover:text-slate-100">
+          <span>🧠</span> Analisi ML & A1c
+        </button>
+        <button data-tab="vitals" class="nav-btn w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition text-slate-400 hover:bg-slate-800/60 hover:text-slate-100">
+          <span>❤️</span> Parametri Vitali
+        </button>
+        <button data-tab="assistant" class="nav-btn w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition text-slate-400 hover:bg-slate-800/60 hover:text-slate-100">
+          <span>🤖</span> Assistente AI
+        </button>
+        <button data-tab="settings" class="nav-btn w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition text-slate-400 hover:bg-slate-800/60 hover:text-slate-100">
+          <span>⚙️</span> Profilo & Sensore
+        </button>
+      </nav>
+
+      <div class="mt-6 pt-5 border-t border-slate-800/80">
+        <p class="text-[11px] uppercase tracking-wider text-slate-500 font-semibold px-2 mb-2.5">Azioni Rapide</p>
+        <div class="grid grid-cols-2 gap-2">
+          <button onclick="openLogModal('meal')" class="px-2.5 py-2 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/25 text-amber-300 text-xs font-medium transition">🍽️ Pasto</button>
+          <button onclick="openLogModal('insulin')" class="px-2.5 py-2 rounded-lg bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/25 text-sky-300 text-xs font-medium transition">💉 Insulina</button>
+          <button onclick="openLogModal('exercise')" class="px-2.5 py-2 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 text-emerald-300 text-xs font-medium transition">🏃 Attività</button>
+          <button onclick="openLogModal('reading')" class="px-2.5 py-2 rounded-lg bg-purple-500/10 hover:bg-purple-500/20 border border-purple-500/25 text-purple-300 text-xs font-medium transition">🩸 Lettura</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="glass-card p-3.5 text-xs space-y-2">
+      <div class="flex items-center justify-between">
+        <span class="flex items-center gap-2 text-emerald-400 font-medium">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 pulse-dot"></span>
+          Sensore Attivo
+        </span>
+        <span id="sidebar-countdown" class="font-mono-num text-slate-400">30s</span>
+      </div>
+      <div class="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
+        <div id="sidebar-progress" class="bg-gradient-to-r from-cyan-400 to-emerald-400 h-full transition-all duration-1000" style="width: 100%"></div>
+      </div>
+      <p class="text-[11px] text-slate-400" id="sidebar-patient-name">Antonio Latela • Tipo 1</p>
+    </div>
+  </aside>
+
+  <!-- Mobile Top Header -->
+  <header class="md:hidden sticky top-0 z-30 bg-slate-950/90 backdrop-blur-md border-b border-slate-800/80 px-4 py-3 flex items-center justify-between no-print">
+    <div class="flex items-center gap-2.5">
+      <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-500 to-emerald-500 flex items-center justify-center">
+        <svg class="w-5 h-5 text-slate-950" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M3 12h3l3-8 4 16 3-8h5" />
+        </svg>
+      </div>
+      <span class="font-bold text-base text-white">GlucoPulse <span class="text-cyan-400">AI</span></span>
+    </div>
+    <div class="flex items-center gap-2">
+      <span id="mobile-header-glucose" class="font-mono-num text-sm font-bold px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">-- mg/dL</span>
+      <button onclick="openLogModal('meal')" class="p-2 rounded-lg bg-slate-800 text-slate-200 text-xs font-semibold">+ Log</button>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="flex-1 p-4 md:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6 overflow-x-hidden">
+
+    <!-- TAB 1: DASHBOARD LIVE -->
+    <section id="tab-dashboard" class="tab-section space-y-6">
+      <!-- Proactive Multimodal Anomaly Banner -->
+      <div id="anomaly-banner" class="hidden glass-card border-amber-500/40 bg-amber-500/10 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div class="space-y-1">
+          <div class="flex items-center gap-2">
+            <span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/20 text-amber-300">⚠️ ANOMALIA RILEVATA</span>
+            <h3 id="anomaly-banner-title" class="text-sm font-bold text-white">--</h3>
+          </div>
+          <p id="anomaly-banner-desc" class="text-xs text-slate-300">--</p>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <button id="anomaly-ask-btn" onclick="askLlmAboutLatestAnomaly()" class="px-3.5 py-2 rounded-xl bg-gradient-to-r from-purple-500 to-cyan-500 text-slate-950 font-semibold text-xs hover:opacity-90 transition">🤖 Chiedi ad Antonio via LLM</button>
+          <button onclick="ackLatestAnomaly()" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs">Ignora</button>
+        </div>
+      </div>
+
+      <!-- Top Hero Bento -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <!-- Hero CGM Card -->
+        <div class="lg:col-span-5 glass-card p-5 flex flex-col justify-between relative overflow-hidden">
+          <div class="flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <span id="cgm-status-badge" class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">In Range</span>
+              <span id="cgm-last-time" class="text-xs text-slate-400">Aggiornato ora</span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button id="btn-sim-pause" onclick="toggleSimulation()" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 transition">⏸ Pausa</button>
+              <button onclick="triggerManualSim()" class="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/30 text-xs text-cyan-300 font-medium transition">⚡ +30s Ora</button>
+            </div>
+          </div>
+
+          <div class="my-5 flex items-center justify-between">
+            <div>
+              <div class="flex items-baseline gap-2">
+                <span id="hero-glucose" class="font-mono-num text-6xl md:text-7xl font-extrabold tracking-tight text-white">--</span>
+                <span id="hero-unit" class="text-sm font-medium text-slate-400">mg/dL</span>
+              </div>
+              <p id="hero-rate" class="text-sm text-slate-400 mt-1 font-mono-num">+0.00 mg/dL/min</p>
+            </div>
+            <div id="hero-arrow-circle" class="w-20 h-20 rounded-full border-4 border-emerald-500/60 bg-emerald-500/10 flex items-center justify-center shadow-lg shadow-emerald-500/10">
+              <span id="hero-arrow" class="text-4xl font-bold text-emerald-300">→</span>
+            </div>
+          </div>
+
+          <!-- Scenario & Countdown -->
+          <div class="pt-3 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="flex items-center gap-2">
+              <span class="text-slate-400">Scenario:</span>
+              <select id="scenario-select" onchange="changeScenario(this.value)" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-slate-200 text-xs focus:outline-none focus:border-cyan-500">
+                <option value="normal">Normale (Fisiologico)</option>
+                <option value="post_meal_spike">Picco Post-Prandiale</option>
+                <option value="hypo_risk">Rischio Ipoglicemia</option>
+                <option value="dawn_phenomenon">Fenomeno dell'Alba</option>
+                <option value="exercise_drop">Calo da Esercizio</option>
+              </select>
+            </div>
+            <span class="text-slate-400 font-mono-num">Prossima lettura: <strong id="hero-countdown" class="text-cyan-400">30s</strong></span>
+          </div>
+        </div>
+
+        <!-- IOB, COB, ML Prediction & GMI Cards -->
+        <div class="lg:col-span-7 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-4">
+          <div class="glass-card p-4 flex flex-col justify-between">
+            <div class="flex items-center justify-between text-xs text-slate-400">
+              <span>Insulina Attiva (IOB)</span>
+              <span class="text-sky-400">💉</span>
+            </div>
+            <div class="mt-2">
+              <span id="card-iob" class="font-mono-num text-2xl md:text-3xl font-bold text-sky-300">0.00</span>
+              <span class="text-xs text-slate-400 ml-1">U</span>
+            </div>
+            <p class="text-[11px] text-slate-500 mt-1">Durata residua ~4h</p>
+          </div>
+
+          <div class="glass-card p-4 flex flex-col justify-between">
+            <div class="flex items-center justify-between text-xs text-slate-400">
+              <span>Carboidrati Attivi (COB)</span>
+              <span class="text-amber-400">🍽️</span>
+            </div>
+            <div class="mt-2">
+              <span id="card-cob" class="font-mono-num text-2xl md:text-3xl font-bold text-amber-300">0.0</span>
+              <span class="text-xs text-slate-400 ml-1">g</span>
+            </div>
+            <p class="text-[11px] text-slate-500 mt-1">Assorbimento glicemico</p>
+          </div>
+
+          <div class="glass-card p-4 flex flex-col justify-between">
+            <div class="flex items-center justify-between text-xs text-slate-400">
+              <span>Previsione ML (+60m)</span>
+              <span class="text-purple-400">🧠</span>
+            </div>
+            <div class="mt-2 flex items-baseline gap-2">
+              <span id="card-ml-60" class="font-mono-num text-2xl md:text-3xl font-bold text-purple-300">--</span>
+              <span id="card-ml-band" class="text-xs text-slate-400 font-mono-num">[--]</span>
+            </div>
+            <div class="flex gap-2 mt-1 text-[11px]">
+              <span class="text-rose-400">Ipo: <strong id="card-hypo-risk">0%</strong></span>
+              <span class="text-amber-400">Iper: <strong id="card-hyper-risk">0%</strong></span>
+            </div>
+          </div>
+
+          <div class="glass-card p-4 flex flex-col justify-between">
+            <div class="flex items-center justify-between text-xs text-slate-400">
+              <span>GMI / eA1c (14g)</span>
+              <span class="text-emerald-400">🎯</span>
+            </div>
+            <div class="mt-2 flex items-baseline gap-2">
+              <span id="card-gmi" class="font-mono-num text-2xl md:text-3xl font-bold text-emerald-300">--%</span>
+              <span id="card-tir-mini" class="text-xs text-slate-400">TIR --%</span>
+            </div>
+            <p class="text-[11px] text-slate-500 mt-1" id="card-cv-mini">CV --% (target &lt;36%)</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Main Glucose + ML Forecast Chart -->
+      <div class="glass-card p-4 md:p-5">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h2 class="text-base md:text-lg font-semibold text-white">Trend Glicemico Live & Traiettoria Predittiva ML</h2>
+            <p class="text-xs text-slate-400">Fascia target 70–180 mg/dL • Banda viola = confidenza P10–P90 (+120 min)</p>
+          </div>
+          <div class="flex items-center gap-1 bg-slate-900/90 p-1 rounded-xl border border-slate-800" id="timeframe-buttons">
+            <button data-hours="3" class="tf-btn px-2.5 py-1 rounded-lg text-xs font-medium text-slate-400 hover:text-white">3h</button>
+            <button data-hours="6" class="tf-btn px-2.5 py-1 rounded-lg text-xs font-medium text-slate-400 hover:text-white">6h</button>
+            <button data-hours="12" class="tf-btn px-2.5 py-1 rounded-lg text-xs font-medium text-slate-400 hover:text-white">12h</button>
+            <button data-hours="24" class="tf-btn px-2.5 py-1 rounded-lg text-xs font-medium bg-cyan-500/20 text-cyan-300">24h</button>
+            <button data-hours="168" class="tf-btn px-2.5 py-1 rounded-lg text-xs font-medium text-slate-400 hover:text-white">7g</button>
+            <button data-hours="336" class="tf-btn px-2.5 py-1 rounded-lg text-xs font-medium text-slate-400 hover:text-white">14g</button>
+          </div>
+        </div>
+        <div class="h-72 md:h-80 w-full">
+          <canvas id="mainGlucoseChart"></canvas>
+        </div>
+      </div>
+
+      <!-- TIR Bar + Recent Events + Quick Vitals -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div class="lg:col-span-5 glass-card p-5 space-y-4">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-semibold text-white">Time in Range (14 giorni)</h3>
+            <span class="text-xs text-slate-400">Target clinico &gt;70%</span>
+          </div>
+          <div id="tir-stacked-bar" class="w-full h-5 rounded-full overflow-hidden flex bg-slate-800"></div>
+          <div class="grid grid-cols-5 gap-1.5 text-center text-xs" id="tir-legend"></div>
+
+          <div class="pt-3 border-t border-slate-800/80 grid grid-cols-3 gap-2 text-center">
+            <div class="bg-slate-900/70 rounded-xl p-2.5">
+              <p class="text-[11px] text-slate-400">Media</p>
+              <p id="mini-mean" class="font-mono-num font-bold text-sm text-white mt-0.5">--</p>
+            </div>
+            <div class="bg-slate-900/70 rounded-xl p-2.5">
+              <p class="text-[11px] text-slate-400">Variabilità CV</p>
+              <p id="mini-cv" class="font-mono-num font-bold text-sm text-white mt-0.5">--%</p>
+            </div>
+            <div class="bg-slate-900/70 rounded-xl p-2.5">
+              <p class="text-[11px] text-slate-400">Passi Oggi</p>
+              <p id="mini-steps" class="font-mono-num font-bold text-sm text-emerald-300 mt-0.5">--</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="lg:col-span-7 glass-card p-5">
+          <div class="flex items-center justify-between mb-3">
+            <h3 class="text-sm font-semibold text-white">Eventi Recenti (Pasti, Insulina, Attività)</h3>
+            <div class="flex gap-1.5">
+              <button onclick="openLogModal('meal')" class="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-300 text-xs font-medium">+ Pasto</button>
+              <button onclick="openLogModal('insulin')" class="px-2.5 py-1 rounded-lg bg-sky-500/15 text-sky-300 text-xs font-medium">+ Insulina</button>
+              <button onclick="openLogModal('exercise')" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 text-xs font-medium">+ Attività</button>
+            </div>
+          </div>
+          <div id="recent-events-list" class="space-y-2 max-h-56 overflow-y-auto pr-1"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: ANALISI ML & A1C -->
+    <section id="tab-analytics" class="tab-section hidden space-y-6">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-xl font-bold text-white">Analisi Predittiva ML & Report Clinico A1c</h2>
+          <p class="text-xs text-slate-400">Modello HistGradientBoostingRegressor (scikit-learn) addestrato sulla tua serie CGM</p>
+        </div>
+        <div class="flex items-center gap-2 no-print">
+          <select id="analytics-days-select" onchange="loadAnalytics(this.value)" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-200">
+            <option value="7">Ultimi 7 giorni</option>
+            <option value="14" selected>Ultimi 14 giorni</option>
+            <option value="30">Ultimi 30 giorni</option>
+          </select>
+          <button onclick="window.print()" class="px-3 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/30 text-xs text-cyan-300 font-medium">🖨️ Stampa Report</button>
+        </div>
+      </div>
+
+      <!-- A1c & Predictive KPIs -->
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div class="glass-card p-4">
+          <p class="text-xs text-slate-400">GMI Attuale</p>
+          <p id="an-gmi" class="font-mono-num text-3xl font-bold text-cyan-300 mt-1">--%</p>
+          <p id="an-ea1c" class="text-xs text-slate-400 mt-1">eA1c: --% (-- mmol/mol)</p>
+        </div>
+        <div class="glass-card p-4">
+          <p class="text-xs text-slate-400">Proiezione A1c 90 Giorni</p>
+          <p id="an-a1c-90" class="font-mono-num text-3xl font-bold text-purple-300 mt-1">--%</p>
+          <p id="an-a1c-trend" class="text-xs text-slate-400 mt-1">Trend: --</p>
+        </div>
+        <div class="glass-card p-4">
+          <p class="text-xs text-slate-400">Variabilità (CV% / SD)</p>
+          <p id="an-cv" class="font-mono-num text-3xl font-bold text-emerald-300 mt-1">--%</p>
+          <p id="an-sd-mage" class="text-xs text-slate-400 mt-1">SD: -- | MAGE: --</p>
+        </div>
+        <div class="glass-card p-4">
+          <p class="text-xs text-slate-400">Indici di Rischio (LBGI / HBGI)</p>
+          <p id="an-risk-idx" class="font-mono-num text-2xl font-bold text-amber-300 mt-1">-- / --</p>
+          <p class="text-xs text-slate-400 mt-1">Rischio Ipo / Iper Kovatchev</p>
+        </div>
+      </div>
+
+      <!-- AGP + A1c Trajectory Charts -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div class="lg:col-span-7 glass-card p-5">
+          <h3 class="text-sm font-semibold text-white mb-1">Profilo Glicemico Ambulatoriale (AGP 24h)</h3>
+          <p class="text-xs text-slate-400 mb-4">Percentili P10–P90, IQR P25–P75 e Mediana (P50) sulle 24 ore</p>
+          <div class="h-72">
+            <canvas id="agpChart"></canvas>
+          </div>
+        </div>
+        <div class="lg:col-span-5 glass-card p-5">
+          <h3 class="text-sm font-semibold text-white mb-1">Traiettoria GMI / A1c & Media Giornaliera</h3>
+          <p class="text-xs text-slate-400 mb-4">Andamento giornaliero + proiezione ML 30/60/90 giorni</p>
+          <div class="h-72">
+            <canvas id="a1cChart"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pattern Detection -->
+      <div class="glass-card p-5">
+        <h3 class="text-sm font-semibold text-white mb-3">Pattern Clinici Rilevati Automaticamente</h3>
+        <div id="patterns-grid" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: PARAMETRI VITALI & SMART DEVICES -->
+    <section id="tab-vitals" class="tab-section hidden space-y-6">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-xl font-bold text-white">Smart Devices & Parametri Vitali</h2>
+          <p class="text-xs text-slate-400">Integrazione Apple Watch, Garmin, Oura, Fitbit • Rilevamento anomalie sonno, stress & sport</p>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button onclick="simulateWearableAnomaly()" class="px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 text-xs text-amber-300 font-medium">⚡ Simula Anomalia (Stress/Sonno)</button>
+          <button onclick="openLogModal('vitals')" class="px-3.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/30 text-xs text-rose-300 font-medium">+ Registra Vitali</button>
+        </div>
+      </div>
+
+      <!-- Smart Devices Hub -->
+      <div class="glass-card p-5 space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="text-sm font-semibold text-white">⌚ Dispositivi Connessi</h3>
+          <span class="text-[11px] text-slate-400">Sync bidirezionale & Webhook Health</span>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3" id="smart-devices-grid"></div>
+      </div>
+
+      <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-3" id="vitals-cards-grid"></div>
+
+      <!-- Anomalies History -->
+      <div class="glass-card p-5 space-y-3">
+        <h3 class="text-sm font-semibold text-white">🔍 Log Anomalie Multimodali (CGM + Wearable)</h3>
+        <div id="anomalies-list" class="space-y-2"></div>
+      </div>
+
+      <div class="glass-card p-5">
+        <h3 class="text-sm font-semibold text-white mb-4">Andamento Frequenza Cardiaca & HRV (24h)</h3>
+        <div class="h-72">
+          <canvas id="vitalsChart"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: ASSISTENTE AI (OLLAMA) -->
+    <section id="tab-assistant" class="tab-section hidden space-y-4">
+      <div class="glass-card p-4 md:p-5 flex flex-col h-[calc(100vh-11rem)] md:h-[calc(100vh-5rem)]">
+        <!-- Header with Ollama Model Selector -->
+        <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800/80">
+          <div class="flex items-center gap-3">
+            <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-purple-500 to-cyan-500 flex items-center justify-center text-white font-bold">AI</div>
+            <div>
+              <h2 class="text-base font-bold text-white leading-tight">GlucoAI Assistant (Ollama)</h2>
+              <p class="text-[11px] text-slate-400">Contesto clinico live iniettato ad ogni domanda</p>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <select id="ollama-model-select" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-cyan-300 font-medium focus:outline-none focus:border-cyan-500">
+              <option value="">Caricamento modelli...</option>
+            </select>
+            <button onclick="loadOllamaModels()" title="Aggiorna modelli Ollama" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs">🔄</button>
+            <button onclick="previewAssistantContext()" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs">📋 Vedi Contesto</button>
+            <button onclick="clearChatHistory()" class="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 text-xs">🗑️ Pulisci</button>
+          </div>
+        </div>
+
+        <!-- Quick Prompts -->
+        <div class="flex gap-2 overflow-x-auto py-2.5 shrink-0">
+          <button onclick="sendQuickPrompt('Cosa posso mangiare adesso considerando la mia glicemia attuale, IOB e COB?')" class="shrink-0 px-3 py-1.5 rounded-full bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 transition">🍽️ Cosa posso mangiare ora?</button>
+          <button onclick="sendQuickPrompt('Quando dovrei fare il prossimo bolo di insulina e con quanto anticipo rispetto al pasto?')" class="shrink-0 px-3 py-1.5 rounded-full bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 transition">💉 Orario & pre-bolo insulina</button>
+          <button onclick="sendQuickPrompt('Analizza il mio trend glicemico attuale, la previsione ML a 60-120 min e i parametri vitali.')" class="shrink-0 px-3 py-1.5 rounded-full bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 transition">📈 Analizza trend & ML</button>
+          <button onclick="sendQuickPrompt('Ho rischio di ipoglicemia nelle prossime ore o stanotte? Come prevenirla?')" class="shrink-0 px-3 py-1.5 rounded-full bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 transition">🌙 Rischio ipoglicemia?</button>
+        </div>
+
+        <!-- Messages Container -->
+        <div id="chat-messages" class="flex-1 overflow-y-auto space-y-3 py-2 pr-1">
+          <div class="bg-slate-900/70 border border-slate-800 rounded-2xl p-4 text-xs text-slate-300 max-w-2xl">
+            👋 Ciao! Sono <strong>GlucoAI</strong>. Ogni volta che mi scrivi, ricevo automaticamente la tua glicemia live, freccia di trend, IOB, COB, previsioni ML, A1c e parametri vitali. Chiedimi consigli su <strong>cibo</strong>, <strong>orari dell'insulina</strong>, <strong>sport</strong> o <strong>trend</strong>!
+          </div>
+        </div>
+
+        <!-- Input Bar -->
+        <form onsubmit="handleChatSubmit(event)" class="pt-3 border-t border-slate-800/80 flex gap-2">
+          <input id="chat-input" type="text" placeholder="Chiedi consigli su pasti, orari insulina, trend..." class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500" required />
+          <button id="chat-send-btn" type="submit" class="px-5 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 text-slate-950 font-semibold text-sm hover:opacity-90 transition disabled:opacity-50">Invia</button>
+        </form>
+        <p class="text-[10px] text-slate-500 mt-1.5 text-center">Strumento di supporto informativo basato su LLM locale. Non sostituisce il parere del medico diabetologo.</p>
+      </div>
+    </section>
+
+    <!-- TAB 5: BACKOFFICE MEDICO (ENDOCRINOLOGIA) -->
+    <section id="tab-doctor" class="tab-section hidden space-y-6">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div class="flex items-center gap-2">
+            <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">BACKOFFICE ENDOCRINOLOGIA</span>
+            <span id="doc-sensor-active" class="text-xs text-emerald-400 font-mono-num">Sensore Attivo --%</span>
+          </div>
+          <h2 class="text-xl font-bold text-white mt-1" id="doc-patient-header">Cartella Endocrinologica — Antonio Latela</h2>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 no-print">
+          <div class="flex bg-slate-900 border border-slate-700 rounded-xl p-0.5 text-xs">
+            <button id="scope-institute-btn" onclick="setDoctorScope('institute')" class="px-3 py-1 rounded-lg bg-indigo-500/25 text-indigo-200 font-medium">🏥 Tutto Istituto</button>
+            <button id="scope-my-btn" onclick="setDoctorScope('my_patients')" class="px-3 py-1 rounded-lg text-slate-400 hover:text-white">👨‍⚕️ I Miei Pazienti</button>
+          </div>
+          <select id="doc-days-select" onchange="loadDoctorOverview(this.value)" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-200">
+            <option value="7">Finestra 7 giorni</option>
+            <option value="14" selected>Finestra 14 giorni</option>
+            <option value="30">Finestra 30 giorni</option>
+          </select>
+          <button onclick="window.print()" class="px-3 py-1.5 rounded-xl bg-indigo-500/20 border border-indigo-500/30 text-xs text-indigo-300 font-medium">🖨️ Referto PDF</button>
+        </div>
+      </div>
+
+      <!-- Cumulative Hospital / Physician Cohort Dashboard -->
+      <div class="glass-card p-5 space-y-4 border-indigo-500/25">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white" id="cohort-title">🏥 Dashboard Cumulativa Istituto — Policlinico San Matteo</h3>
+            <p class="text-[11px] text-slate-400" id="cohort-subtitle">Panoramica aggregata su tutti i pazienti gestiti e alert attivi</p>
+          </div>
+          <div class="flex items-center gap-2 text-xs">
+            <input id="cohort-search" oninput="renderCohortTable()" type="text" placeholder="Cerca paziente..." class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-white placeholder-slate-500" />
+            <select id="cohort-filter" onchange="renderCohortTable()" class="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-200">
+              <option value="all">Tutti gli stati</option>
+              <option value="critical">Solo Critici</option>
+              <option value="warning">Con Alert</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3" id="cohort-kpis-grid"></div>
+
+        <!-- Per-Patient Table with Alerts -->
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr class="border-b border-slate-800 text-[11px] text-slate-400 uppercase">
+                <th class="py-2 pr-3">Paziente</th>
+                <th class="py-2 px-2">Glicemia</th>
+                <th class="py-2 px-2">TIR / TITR</th>
+                <th class="py-2 px-2">TBR / CV%</th>
+                <th class="py-2 px-2">GMI / GRI</th>
+                <th class="py-2 px-2">Wearable</th>
+                <th class="py-2 pl-2">Alert Clinici Paziente</th>
+              </tr>
+            </thead>
+            <tbody id="cohort-patients-tbody" class="divide-y divide-slate-800/70"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Physician Virtual Assistant (Ollama) -->
+      <div class="glass-card p-5 space-y-3 border-cyan-500/25">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-sm font-bold text-white">🤖 Assistente Virtuale del Medico (Interrogazione Dati & Coorte)</h3>
+            <p class="text-[11px] text-slate-400">Chiedi all'LLM analisi sui pazienti dell'ospedale, alert critici, confronti KPI e priorità cliniche</p>
+          </div>
+          <select id="doc-chat-model" class="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-cyan-300"></select>
+        </div>
+
+        <div class="flex gap-2 overflow-x-auto pb-1">
+          <button onclick="sendDoctorQuickPrompt('Quali pazienti dell\'ospedale hanno gli alert più critici oggi e perché?')" class="shrink-0 px-3 py-1 rounded-full bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200">🚨 Pazienti più critici</button>
+          <button onclick="sendDoctorQuickPrompt('Confronta i miei pazienti per GRI, TITR e rischio ipoglicemico TBR.')" class="shrink-0 px-3 py-1 rounded-full bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200">📊 Confronto GRI & TITR</button>
+          <button onclick="sendDoctorQuickPrompt('Analizza la correlazione tra stress/sonno da wearable e iperglicemia nella coorte.')" class="shrink-0 px-3 py-1 rounded-full bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200">⌚ Impatto Stress/Sonno</button>
+          <button onclick="sendDoctorQuickPrompt('Riassumi la situazione clinica di Antonio Latela rispetto alla media del reparto.')" class="shrink-0 px-3 py-1 rounded-full bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200">🩺 Focus Antonio Latela</button>
+        </div>
+
+        <div id="doc-chat-messages" class="bg-slate-950/80 border border-slate-800 rounded-xl p-3.5 h-56 overflow-y-auto space-y-2.5 text-xs">
+          <div class="text-slate-400">Pronto per rispondere a qualsiasi quesito sui dati della coorte, sui singoli pazienti o sugli alert attivi.</div>
+        </div>
+
+        <form onsubmit="handleDoctorChatSubmit(event)" class="flex gap-2">
+          <input id="doc-chat-input" type="text" placeholder="Fai una richiesta sui dati dell'ospedale o di un paziente..." class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white placeholder-slate-500" required />
+          <button id="doc-chat-send-btn" type="submit" class="px-4 py-2 rounded-xl bg-cyan-500 text-slate-950 font-semibold text-xs hover:bg-cyan-400 transition">Chiedi</button>
+        </form>
+      </div>
+
+      <!-- Top Clinical KPIs: GRI, TITR, TIR, GMI, TDD -->
+      <div class="grid grid-cols-2 md:grid-cols-5 gap-3">
+        <div class="glass-card p-4 border-indigo-500/30">
+          <p class="text-[11px] text-slate-400">GRI (Glycemia Risk Index)</p>
+          <p id="doc-gri" class="font-mono-num text-3xl font-bold text-indigo-300 mt-1">--</p>
+          <p id="doc-gri-zone" class="text-[11px] text-slate-400 mt-1">--</p>
+        </div>
+        <div class="glass-card p-4">
+          <p class="text-[11px] text-slate-400">TITR (Tight 70–140)</p>
+          <p id="doc-titr" class="font-mono-num text-3xl font-bold text-cyan-300 mt-1">--%</p>
+          <p class="text-[11px] text-slate-500 mt-1">Target clinico ≥50%</p>
+        </div>
+        <div class="glass-card p-4">
+          <p class="text-[11px] text-slate-400">TIR (70–180) / TBR (&lt;70)</p>
+          <p id="doc-tir-tbr" class="font-mono-num text-2xl font-bold text-emerald-300 mt-1">--% / --%</p>
+          <p class="text-[11px] text-slate-500 mt-1">Target ≥70% / &lt;4%</p>
+        </div>
+        <div class="glass-card p-4">
+          <p class="text-[11px] text-slate-400">GMI / IFCC / Proiez. 90g</p>
+          <p id="doc-gmi" class="font-mono-num text-2xl font-bold text-white mt-1">--%</p>
+          <p id="doc-ifcc" class="text-[11px] text-slate-400 mt-1">-- mmol/mol</p>
+        </div>
+        <div class="glass-card p-4">
+          <p class="text-[11px] text-slate-400">TDD (Basale / Bolo)</p>
+          <p id="doc-tdd" class="font-mono-num text-2xl font-bold text-sky-300 mt-1">-- U/die</p>
+          <p id="doc-tdd-split" class="text-[11px] text-slate-400 mt-1">--% / --%</p>
+        </div>
+      </div>
+
+      <!-- Detailed Endocrinological Matrix -->
+      <div class="glass-card p-5">
+        <h3 class="text-sm font-semibold text-white mb-3">Compendio Indicatori Endocrinologici & Variabilità</h3>
+        <div id="doc-kpi-matrix" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs"></div>
+      </div>
+
+      <!-- Notifications + AI Therapeutic Advisor -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <!-- Clinical Notifications -->
+        <div class="lg:col-span-5 glass-card p-5 space-y-3">
+          <h3 class="text-sm font-semibold text-white">🔔 Notifiche & Alert Clinici</h3>
+          <div id="doc-notifications-list" class="space-y-2 max-h-96 overflow-y-auto pr-1"></div>
+        </div>
+
+        <!-- Ollama Therapeutic CDSS -->
+        <div class="lg:col-span-7 glass-card p-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-semibold text-white">🩺 Consigli Terapeutici AI (Ollama CDSS)</h3>
+              <p class="text-[11px] text-slate-400">Analisi endocrinologica su GRI, TITR, MODD, TDD e dati wearable</p>
+            </div>
+            <div class="flex items-center gap-2">
+              <select id="doc-ollama-model" class="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-indigo-300"></select>
+              <button id="doc-gen-btn" onclick="generateDoctorAdvice()" class="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-indigo-500 to-cyan-500 text-slate-950 font-semibold text-xs hover:opacity-90 transition">✨ Genera Consigli</button>
+            </div>
+          </div>
+
+          <div class="flex gap-2">
+            <input id="doc-custom-query" type="text" placeholder="Quesito clinico specifico (es. titolazione basale, timing pre-bolo, gestione stress)..." class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500" />
+          </div>
+
+          <div id="doc-advice-box" class="bg-slate-950/80 border border-slate-800 rounded-xl p-4 text-xs text-slate-200 max-h-72 overflow-y-auto ai-prose">
+            Premi <strong>✨ Genera Consigli</strong> per ottenere la valutazione endocrinologica e le raccomandazioni terapeutiche basate sui sensori.
+          </div>
+
+          <!-- Saved Doctor Notes -->
+          <div class="pt-2 border-t border-slate-800/80 space-y-2">
+            <p class="text-xs font-semibold text-slate-300">📋 Diario & Direttive Terapeutiche Salvate</p>
+            <div id="doc-notes-list" class="space-y-2 max-h-40 overflow-y-auto"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 6: IMPOSTAZIONI -->
+    <section id="tab-settings" class="tab-section hidden space-y-6">
+      <div class="glass-card p-5 max-w-2xl">
+        <h2 class="text-lg font-bold text-white mb-4">Profilo Paziente & Parametri Terapia</h2>
+        <form id="profile-form" onsubmit="saveProfile(event)" class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Nome Paziente</label>
+            <input id="prof-name" type="text" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white" />
+          </div>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Età</label>
+            <input id="prof-age" type="number" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white" />
+          </div>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Tipo Diabete</label>
+            <select id="prof-type" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white">
+              <option value="Tipo 1">Tipo 1</option>
+              <option value="Tipo 2">Tipo 2</option>
+              <option value="LADA">LADA</option>
+              <option value="Gestazionale">Gestazionale</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Unità di Misura</label>
+            <select id="prof-unit" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white">
+              <option value="mg/dL">mg/dL</option>
+              <option value="mmol/L">mmol/L</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Target Minimo (mg/dL)</label>
+            <input id="prof-tlow" type="number" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white" />
+          </div>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Target Massimo (mg/dL)</label>
+            <input id="prof-thigh" type="number" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white" />
+          </div>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Rapporto Insulina:Carboidrati (1U : X g)</label>
+            <input id="prof-ic" type="number" step="0.5" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white" />
+          </div>
+          <div>
+            <label class="block text-xs text-slate-400 mb-1">Fattore Sensibilità Insulinica (ISF mg/dL/U)</label>
+            <input id="prof-isf" type="number" step="1" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white" />
+          </div>
+          <div class="sm:col-span-2 flex justify-end pt-2">
+            <button type="submit" class="px-5 py-2.5 rounded-xl bg-cyan-500 text-slate-950 font-semibold hover:bg-cyan-400 transition">Salva Impostazioni</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Mobile Bottom Navigation -->
+  <nav class="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-slate-950/95 backdrop-blur-md border-t border-slate-800/80 flex justify-around py-2 mobile-bottom-nav no-print" id="mobile-nav">
+    <button data-tab="dashboard" class="mob-nav-btn flex flex-col items-center gap-0.5 text-[11px] font-medium text-cyan-400">
+      <span class="text-lg">📊</span>Live
+    </button>
+    <button data-tab="analytics" class="mob-nav-btn flex flex-col items-center gap-0.5 text-[11px] font-medium text-slate-400">
+      <span class="text-lg">🧠</span>Analisi
+    </button>
+    <button data-tab="vitals" class="mob-nav-btn flex flex-col items-center gap-0.5 text-[11px] font-medium text-slate-400">
+      <span class="text-lg">❤️</span>Vitali
+    </button>
+    <button data-tab="assistant" class="mob-nav-btn flex flex-col items-center gap-0.5 text-[11px] font-medium text-slate-400">
+      <span class="text-lg">🤖</span>AI Chat
+    </button>
+    <button data-tab="settings" class="mob-nav-btn flex flex-col items-center gap-0.5 text-[11px] font-medium text-slate-400">
+      <span class="text-lg">⚙️</span>Profilo
+    </button>
+  </nav>
+
+  <!-- Universal Quick Log Modal -->
+  <div id="log-modal" class="fixed inset-0 z-50 hidden bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass-card w-full max-w-md p-5 space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 id="modal-title" class="text-base font-bold text-white">Registra Evento</h3>
+        <button onclick="closeLogModal()" class="text-slate-400 hover:text-white text-lg">✕</button>
+      </div>
+      <form id="modal-form" onsubmit="submitLogModal(event)" class="space-y-3 text-sm"></form>
+    </div>
+  </div>
+
+  <!-- Context Preview Modal -->
+  <div id="context-modal" class="fixed inset-0 z-50 hidden bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="glass-card w-full max-w-2xl p-5 space-y-3 max-h-[85vh] flex flex-col">
+      <div class="flex items-center justify-between">
+        <h3 class="text-base font-bold text-white">Contesto Live Iniettato al Modello Ollama</h3>
+        <button onclick="document.getElementById('context-modal').classList.add('hidden')" class="text-slate-400 hover:text-white text-lg">✕</button>
+      </div>
+      <pre id="context-preview-text" class="flex-1 overflow-y-auto bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs text-cyan-200 whitespace-pre-wrap font-mono-num"></pre>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
