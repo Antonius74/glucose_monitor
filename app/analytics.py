@@ -1,9 +1,29 @@
+import hashlib
 import math
+import threading
+import time
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Any, List, Tuple
+from pathlib import Path
+from typing import Dict, Any, List, Tuple, Optional
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingRegressor
-from .database import get_db
+from . import database as db_mod
+from .database import get_db, _parse_utc_iso, _fetch_latest_valid_row
+
+
+_PREDICT_CACHE: OrderedDict[Tuple[Any, ...], Tuple[float, Dict[str, Any]]] = OrderedDict()
+_PREDICT_CACHE_LOCK = threading.Lock()
+_PREDICT_CACHE_MAXSIZE = 64
+_PREDICT_CACHE_TTL_SEC = 60.0
+
+
+def _copy_prediction_result(res: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a defensive copy of a cached prediction dict."""
+    copied = dict(res)
+    if "points" in copied and isinstance(copied["points"], list):
+        copied["points"] = [dict(p) for p in copied["points"]]
+    return copied
 
 
 def _compute_mage(values: np.ndarray, sd: float) -> float:
@@ -45,17 +65,26 @@ def compute_glycemic_metrics(days: int = 14) -> Dict[str, Any]:
         u_low = profile["urgent_low"] if profile else 54
         u_high = profile["urgent_high"] if profile else 250
 
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        cutoff_dt = datetime.now(timezone.utc) - timedelta(days=days)
+        sql_cutoff = (cutoff_dt - timedelta(hours=14)).isoformat()
         rows = conn.execute(
-            "SELECT timestamp, glucose, trend_rate, iob, cob FROM glucose_readings WHERE timestamp >= ? ORDER BY timestamp ASC",
-            (cutoff,),
+            "SELECT id, timestamp, glucose, trend_rate, iob, cob FROM glucose_readings "
+            "WHERE timestamp >= ? ORDER BY timestamp ASC, id ASC",
+            (sql_cutoff,),
         ).fetchall()
 
-        if not rows:
+        parsed_rows: List[Tuple[datetime, Any]] = []
+        for r in rows:
+            dt = _parse_utc_iso(r["timestamp"])
+            if dt is not None and dt >= cutoff_dt:
+                parsed_rows.append((dt, r))
+
+        if not parsed_rows:
             return {"error": "Nessun dato disponibile"}
 
-        values = np.array([float(r["glucose"]) for r in rows], dtype=float)
-        timestamps = [datetime.fromisoformat(r["timestamp"]) for r in rows]
+        parsed_rows.sort(key=lambda item: (item[0], item[1]["id"]))
+        values = np.array([float(r["glucose"]) for _, r in parsed_rows], dtype=float)
+        timestamps = [dt for dt, _ in parsed_rows]
 
         mean_g = float(np.mean(values))
         sd_g = float(np.std(values))
@@ -67,11 +96,13 @@ def compute_glycemic_metrics(days: int = 14) -> Dict[str, Any]:
         lbgi, hbgi = _compute_lbgi_hbgi(values)
 
         n = len(values)
-        very_low = float(np.sum(values < u_low) / n * 100.0)
-        low = float(np.sum((values >= u_low) & (values < t_low)) / n * 100.0)
+        eff_u_low = min(u_low, t_low)
+        eff_u_high = max(u_high, t_high)
+        very_low = float(np.sum(values < eff_u_low) / n * 100.0)
+        low = float(np.sum((values >= eff_u_low) & (values < t_low)) / n * 100.0)
         in_range = float(np.sum((values >= t_low) & (values <= t_high)) / n * 100.0)
-        high = float(np.sum((values > t_high) & (values <= u_high)) / n * 100.0)
-        very_high = float(np.sum(values > u_high) / n * 100.0)
+        high = float(np.sum((values > t_high) & (values <= eff_u_high)) / n * 100.0)
+        very_high = float(np.sum(values > eff_u_high) / n * 100.0)
 
         # AGP hourly percentiles (0..23)
         hourly_buckets: Dict[int, List[float]] = {h: [] for h in range(24)}
@@ -260,163 +291,220 @@ def _detect_clinical_patterns(
 def predict_glucose_ml(horizon_minutes: int = 120) -> Dict[str, Any]:
     """
     Train a scikit-learn HistGradientBoostingRegressor on the user's 5-minute resampled
-    CGM history and forecast glucose at +15, +30, +45, +60, +90, +120 minutes
+    CGM history and forecast glucose up to +180 minutes (+15..+180)
     with P10/P90 uncertainty bands and hypo/hyper risk probabilities.
     """
     with get_db() as conn:
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=14)).isoformat()
-        rows = conn.execute(
-            "SELECT timestamp, glucose, trend_rate, iob, cob FROM glucose_readings WHERE timestamp >= ? ORDER BY timestamp ASC",
-            (cutoff,),
+        all_rows = conn.execute(
+            "SELECT id, timestamp, glucose, iob, cob FROM glucose_readings ORDER BY id ASC"
         ).fetchall()
 
-        if len(rows) < 60:
-            return {"horizon_minutes": horizon_minutes, "points": [], "hypo_risk_pct": 0.0, "hyper_risk_pct": 0.0, "model_name": "InsufficientData"}
+    hasher = hashlib.blake2b(digest_size=16)
+    for r in all_rows:
+        g_val = float(r["glucose"]) if r["glucose"] is not None else None
+        g_repr = f"{g_val:.17g}" if g_val is not None else "None"
+        hasher.update(
+            f"{int(r['id'])}|{r['timestamp']!r}|{g_repr}|{r['iob']!r}|{r['cob']!r}\n".encode("utf-8")
+        )
 
-        # Resample onto uniform 5-minute grid by taking nearest/bucketed points
-        buckets: Dict[int, Tuple[datetime, float, float, float]] = {}
-        for r in rows:
-            dt = datetime.fromisoformat(r["timestamp"])
-            epoch_5m = int(dt.timestamp() // 300)
-            buckets[epoch_5m] = (dt, float(r["glucose"]), float(r["iob"]), float(r["cob"]))
+    cache_key = (
+        str(Path(db_mod.DB_PATH).resolve()),
+        hasher.hexdigest(),
+        int(horizon_minutes),
+    )
 
-        keys = sorted(buckets.keys())
-        # Interpolate small gaps so we have a clean 5-min sequence
-        series_t: List[datetime] = []
-        series_g: List[float] = []
-        series_iob: List[float] = []
-        series_cob: List[float] = []
+    now_mono = time.monotonic()
+    with _PREDICT_CACHE_LOCK:
+        cached = _PREDICT_CACHE.get(cache_key)
+        if cached is not None:
+            cached_at, cached_val = cached
+            if (now_mono - cached_at) < _PREDICT_CACHE_TTL_SEC:
+                _PREDICT_CACHE.move_to_end(cache_key)
+                return _copy_prediction_result(cached_val)
+            del _PREDICT_CACHE[cache_key]
 
-        for idx, k in enumerate(keys):
-            dt, g, iob, cob = buckets[k]
-            if idx > 0 and k - keys[idx - 1] > 1 and k - keys[idx - 1] <= 6:
-                gap = k - keys[idx - 1]
-                prev_dt, prev_g, prev_iob, prev_cob = buckets[keys[idx - 1]]
-                for step in range(1, gap):
-                    frac = step / gap
-                    series_t.append(prev_dt + timedelta(minutes=5 * step))
-                    series_g.append(prev_g + (g - prev_g) * frac)
-                    series_iob.append(prev_iob + (iob - prev_iob) * frac)
-                    series_cob.append(prev_cob + (cob - prev_cob) * frac)
-            series_t.append(dt)
-            series_g.append(g)
-            series_iob.append(iob)
-            series_cob.append(cob)
+    cutoff_dt = datetime.now(timezone.utc) - timedelta(days=14)
+    rows = all_rows
 
-        g_arr = np.array(series_g, dtype=float)
-        iob_arr = np.array(series_iob, dtype=float)
-        cob_arr = np.array(series_cob, dtype=float)
-
-        # Build feature matrix for lag=12 (60 min lookback)
-        # Features: g(t), g(t-3) [15m], g(t-6) [30m], g(t-12) [60m], vel_15m, accel, sin_h, cos_h, iob, cob
-        n_total = len(g_arr)
-        if n_total < 40:
-            return {"horizon_minutes": horizon_minutes, "points": [], "hypo_risk_pct": 0.0, "hyper_risk_pct": 0.0, "model_name": "InsufficientData"}
-
-        def make_features(idx: int) -> List[float]:
-            g0 = g_arr[idx]
-            g15 = g_arr[max(0, idx - 3)]
-            g30 = g_arr[max(0, idx - 6)]
-            g60 = g_arr[max(0, idx - 12)]
-            vel = (g0 - g15) / 15.0
-            prev_vel = (g15 - g30) / 15.0
-            accel = vel - prev_vel
-            h = series_t[idx].hour + series_t[idx].minute / 60.0
-            return [
-                g0,
-                g15,
-                g30,
-                g60,
-                vel,
-                accel,
-                math.sin(2 * math.pi * h / 24.0),
-                math.cos(2 * math.pi * h / 24.0),
-                iob_arr[idx],
-                cob_arr[idx],
-            ]
-
-        # Direct multi-horizon targets in 5-min steps: +15m(3), +30m(6), +45m(9), +60m(12), +90m(18), +120m(24)
-        horizons_steps = [3, 6, 9, 12, 18, 24]
-        horizons_steps = [s for s in horizons_steps if s * 5 <= horizon_minutes]
-
-        # Latest reading (use exact latest from DB for anchor)
-        latest_row = rows[-1]
-        anchor_dt = datetime.fromisoformat(latest_row["timestamp"])
-        anchor_g = float(latest_row["glucose"])
-        x_now = np.array([make_features(n_total - 1)], dtype=float)
-        # Override g0 with exact latest reading
-        x_now[0, 0] = anchor_g
-
-        forecast_points: List[Dict[str, Any]] = []
-        preds_60m: List[Tuple[float, float]] = []
-
-        for steps_ahead in horizons_steps:
-            X_train = []
-            y_train = []
-            for i in range(12, n_total - steps_ahead):
-                X_train.append(make_features(i))
-                # Predict delta from current glucose for better generalization
-                y_train.append(g_arr[i + steps_ahead] - g_arr[i])
-
-            X_mat = np.array(X_train, dtype=float)
-            y_vec = np.array(y_train, dtype=float)
-
-            model = HistGradientBoostingRegressor(
-                max_iter=60,
-                max_depth=4,
-                learning_rate=0.08,
-                l2_regularization=1.0,
-                random_state=42,
-            )
-            model.fit(X_mat, y_vec)
-
-            pred_delta = float(model.predict(x_now)[0])
-            # Residual std for confidence band
-            train_preds = model.predict(X_mat[-min(200, len(X_mat)):])
-            resid_std = float(np.std(y_vec[-min(200, len(y_vec)):] - train_preds))
-            resid_std = max(8.0, min(42.0, resid_std))
-
-            pred_g = max(40.0, min(380.0, anchor_g + pred_delta))
-            p10 = max(40.0, pred_g - 1.28 * resid_std)
-            p90 = min(380.0, pred_g + 1.28 * resid_std)
-
-            mins = steps_ahead * 5
-            target_ts = anchor_dt + timedelta(minutes=mins)
-            forecast_points.append(
-                {
-                    "minutes_ahead": mins,
-                    "timestamp": target_ts.isoformat(),
-                    "predicted": round(pred_g, 1),
-                    "p10": round(p10, 1),
-                    "p90": round(p90, 1),
-                    "std": round(resid_std, 1),
-                }
-            )
-            if mins <= 60:
-                preds_60m.append((pred_g, resid_std))
-
-        # Compute normal-CDF hypo (<70) and hyper (>180) risk in next 60m
-        hypo_risk = 0.0
-        hyper_risk = 0.0
-        for mu, sigma in preds_60m:
-            z_hypo = (70.0 - mu) / max(sigma, 1.0)
-            p_hypo = 0.5 * (1.0 + math.erf(z_hypo / math.sqrt(2.0)))
-            hypo_risk = max(hypo_risk, p_hypo * 100.0)
-
-            z_hyper = (180.0 - mu) / max(sigma, 1.0)
-            p_hyper = 1.0 - 0.5 * (1.0 + math.erf(z_hyper / math.sqrt(2.0)))
-            hyper_risk = max(hyper_risk, p_hyper * 100.0)
-
+    def _insufficient() -> Dict[str, Any]:
         return {
-            "model_name": "HistGradientBoostingRegressor (scikit-learn)",
-            "training_samples": n_total,
-            "anchor_glucose": round(anchor_g, 1),
-            "anchor_timestamp": anchor_dt.isoformat(),
             "horizon_minutes": horizon_minutes,
-            "hypo_risk_pct": round(hypo_risk, 1),
-            "hyper_risk_pct": round(hyper_risk, 1),
-            "points": forecast_points,
+            "points": [],
+            "hypo_risk_pct": 0.0,
+            "hyper_risk_pct": 0.0,
+            "model_name": "InsufficientData",
         }
+
+    def _store_and_return(res: Dict[str, Any]) -> Dict[str, Any]:
+        with _PREDICT_CACHE_LOCK:
+            _PREDICT_CACHE[cache_key] = (time.monotonic(), res)
+            _PREDICT_CACHE.move_to_end(cache_key)
+            while len(_PREDICT_CACHE) > _PREDICT_CACHE_MAXSIZE:
+                _PREDICT_CACHE.popitem(last=False)
+        return _copy_prediction_result(res)
+
+    parsed_rows: List[Tuple[datetime, Any]] = []
+    for r in rows:
+        dt = _parse_utc_iso(r["timestamp"])
+        if dt is not None and dt >= cutoff_dt:
+            parsed_rows.append((dt, r))
+
+    if len(parsed_rows) < 60:
+        return _store_and_return(_insufficient())
+
+    parsed_rows.sort(key=lambda item: (item[0], item[1]["id"]))
+
+    # Resample onto uniform 5-minute grid by taking nearest/bucketed points
+    buckets: Dict[int, Tuple[datetime, float, float, float]] = {}
+    for dt, r in parsed_rows:
+        epoch_5m = int(dt.timestamp() // 300)
+        buckets[epoch_5m] = (dt, float(r["glucose"]), float(r["iob"] or 0.0), float(r["cob"] or 0.0))
+
+    keys = sorted(buckets.keys())
+    # Interpolate small gaps so we have a clean 5-min sequence
+    series_t: List[datetime] = []
+    series_g: List[float] = []
+    series_iob: List[float] = []
+    series_cob: List[float] = []
+
+    for idx, k in enumerate(keys):
+        dt, g, iob, cob = buckets[k]
+        if idx > 0 and k - keys[idx - 1] > 1 and k - keys[idx - 1] <= 6:
+            gap = k - keys[idx - 1]
+            prev_dt, prev_g, prev_iob, prev_cob = buckets[keys[idx - 1]]
+            for step in range(1, gap):
+                frac = step / gap
+                series_t.append(prev_dt + timedelta(minutes=5 * step))
+                series_g.append(prev_g + (g - prev_g) * frac)
+                series_iob.append(prev_iob + (iob - prev_iob) * frac)
+                series_cob.append(prev_cob + (cob - prev_cob) * frac)
+        series_t.append(dt)
+        series_g.append(g)
+        series_iob.append(iob)
+        series_cob.append(cob)
+
+    g_arr = np.array(series_g, dtype=float)
+    iob_arr = np.array(series_iob, dtype=float)
+    cob_arr = np.array(series_cob, dtype=float)
+
+    # Build feature matrix for lag=12 (60 min lookback)
+    # Features: g(t), g(t-3) [15m], g(t-6) [30m], g(t-12) [60m], vel_15m, accel, sin_h, cos_h, iob, cob
+    n_total = len(g_arr)
+    if n_total < 40:
+        return _store_and_return(_insufficient())
+
+    def make_features(idx: int) -> List[float]:
+        g0 = g_arr[idx]
+        g15 = g_arr[max(0, idx - 3)]
+        g30 = g_arr[max(0, idx - 6)]
+        g60 = g_arr[max(0, idx - 12)]
+        vel = (g0 - g15) / 15.0
+        prev_vel = (g15 - g30) / 15.0
+        accel = vel - prev_vel
+        h = series_t[idx].hour + series_t[idx].minute / 60.0
+        return [
+            g0,
+            g15,
+            g30,
+            g60,
+            vel,
+            accel,
+            math.sin(2 * math.pi * h / 24.0),
+            math.cos(2 * math.pi * h / 24.0),
+            iob_arr[idx],
+            cob_arr[idx],
+        ]
+
+    # Direct multi-horizon targets in 5-min steps: +15m(3) .. +180m(36)
+    horizons_steps = [3, 6, 9, 12, 18, 24, 30, 36]
+    horizons_steps = [s for s in horizons_steps if s * 5 <= horizon_minutes]
+
+    # Latest reading (use exact latest chronologically sorted row for anchor)
+    anchor_dt, latest_row = parsed_rows[-1]
+    anchor_g = float(latest_row["glucose"])
+    x_now = np.array([make_features(n_total - 1)], dtype=float)
+    # Override g0 with exact latest reading
+    x_now[0, 0] = anchor_g
+
+    forecast_points: List[Dict[str, Any]] = []
+    preds_60m: List[Tuple[float, float]] = []
+
+    for steps_ahead in horizons_steps:
+        if n_total - steps_ahead <= 12:
+            continue
+        X_train = []
+        y_train = []
+        for i in range(12, n_total - steps_ahead):
+            X_train.append(make_features(i))
+            # Predict delta from current glucose for better generalization
+            y_train.append(g_arr[i + steps_ahead] - g_arr[i])
+
+        if len(X_train) < 5:
+            continue
+
+        X_mat = np.array(X_train, dtype=float)
+        y_vec = np.array(y_train, dtype=float)
+
+        model = HistGradientBoostingRegressor(
+            max_iter=60,
+            max_depth=4,
+            learning_rate=0.08,
+            l2_regularization=1.0,
+            random_state=42,
+        )
+        model.fit(X_mat, y_vec)
+
+        pred_delta = float(model.predict(x_now)[0])
+        # Residual std for confidence band
+        train_preds = model.predict(X_mat[-min(200, len(X_mat)):])
+        resid_std = float(np.std(y_vec[-min(200, len(y_vec)):] - train_preds))
+        resid_std = max(8.0, min(42.0, resid_std))
+
+        pred_g = max(40.0, min(380.0, anchor_g + pred_delta))
+        p10 = max(40.0, pred_g - 1.28 * resid_std)
+        p90 = min(380.0, pred_g + 1.28 * resid_std)
+
+        mins = steps_ahead * 5
+        target_ts = anchor_dt + timedelta(minutes=mins)
+        forecast_points.append(
+            {
+                "minutes_ahead": mins,
+                "timestamp": target_ts.isoformat(),
+                "predicted": round(pred_g, 1),
+                "p10": round(p10, 1),
+                "p90": round(p90, 1),
+                "std": round(resid_std, 1),
+            }
+        )
+        if mins <= 60:
+            preds_60m.append((pred_g, resid_std))
+
+    if not forecast_points:
+        return _store_and_return(_insufficient())
+
+    # Compute normal-CDF hypo (<70) and hyper (>180) risk in next 60m
+    hypo_risk = 0.0
+    hyper_risk = 0.0
+    for mu, sigma in preds_60m:
+        z_hypo = (70.0 - mu) / max(sigma, 1.0)
+        p_hypo = 0.5 * (1.0 + math.erf(z_hypo / math.sqrt(2.0)))
+        hypo_risk = max(hypo_risk, p_hypo * 100.0)
+
+        z_hyper = (180.0 - mu) / max(sigma, 1.0)
+        p_hyper = 1.0 - 0.5 * (1.0 + math.erf(z_hyper / math.sqrt(2.0)))
+        hyper_risk = max(hyper_risk, p_hyper * 100.0)
+
+    result = {
+        "model_name": "HistGradientBoostingRegressor (scikit-learn)",
+        "training_samples": n_total,
+        "anchor_glucose": round(anchor_g, 1),
+        "anchor_timestamp": anchor_dt.isoformat(),
+        "horizon_minutes": horizon_minutes,
+        "hypo_risk_pct": round(hypo_risk, 1),
+        "hyper_risk_pct": round(hyper_risk, 1),
+        "points": forecast_points,
+    }
+    return _store_and_return(result)
 
 
 def detect_multimodal_anomalies() -> List[Dict[str, Any]]:
@@ -426,14 +514,21 @@ def detect_multimodal_anomalies() -> List[Dict[str, Any]]:
     """
     now = datetime.now(timezone.utc).replace(microsecond=0)
     with get_db() as conn:
-        latest_g = conn.execute("SELECT * FROM glucose_readings ORDER BY timestamp DESC LIMIT 1").fetchone()
-        latest_v = conn.execute("SELECT * FROM vitals ORDER BY timestamp DESC LIMIT 1").fetchone()
+        latest_g = _fetch_latest_valid_row(conn, "glucose_readings")
+        latest_v = _fetch_latest_valid_row(conn, "vitals")
         profile = conn.execute("SELECT * FROM user_profile WHERE id = 1").fetchone()
 
-        cutoff_7d = (now - timedelta(days=7)).isoformat()
-        hist_rows = conn.execute(
-            "SELECT glucose FROM glucose_readings WHERE timestamp >= ?", (cutoff_7d,)
+        cutoff_7d_dt = now - timedelta(days=7)
+        sql_cutoff_7d = (cutoff_7d_dt - timedelta(hours=14)).isoformat()
+        raw_hist_rows = conn.execute(
+            "SELECT timestamp, glucose FROM glucose_readings WHERE timestamp >= ?",
+            (sql_cutoff_7d,),
         ).fetchall()
+        hist_rows = [
+            r
+            for r in raw_hist_rows
+            if (dt := _parse_utc_iso(r["timestamp"])) is not None and dt >= cutoff_7d_dt
+        ]
 
         detected: List[Dict[str, str]] = []
         if not latest_g:
@@ -516,18 +611,24 @@ def detect_multimodal_anomalies() -> List[Dict[str, Any]]:
             )
 
         # Persist new anomalies if not already logged in the last 30 minutes
-        cutoff_dedup = (now - timedelta(minutes=30)).isoformat()
+        cutoff_dt = now - timedelta(minutes=30)
+        open_rows = conn.execute(
+            "SELECT anomaly_type, timestamp FROM anomalies WHERE status = 'open'"
+        ).fetchall()
+        recent_open_types = set()
+        for row in open_rows:
+            dt = _parse_utc_iso(row["timestamp"])
+            if dt is not None and dt >= cutoff_dt:
+                recent_open_types.add(row["anomaly_type"])
+
         for item in detected:
-            existing = conn.execute(
-                "SELECT id FROM anomalies WHERE anomaly_type = ? AND timestamp >= ? AND status = 'open'",
-                (item["anomaly_type"], cutoff_dedup),
-            ).fetchone()
-            if not existing:
+            if item["anomaly_type"] not in recent_open_types:
                 conn.execute(
                     "INSERT INTO anomalies (timestamp, anomaly_type, severity, title, metrics_summary, status) "
                     "VALUES (?, ?, ?, ?, ?, 'open')",
                     (now.isoformat(), item["anomaly_type"], item["severity"], item["title"], item["metrics_summary"]),
                 )
+                recent_open_types.add(item["anomaly_type"])
         conn.commit()
 
         rows = conn.execute(
@@ -548,23 +649,35 @@ def compute_endocrinology_report(days: int = 14) -> Dict[str, Any]:
         return base
 
     now = datetime.now(timezone.utc)
-    cutoff = (now - timedelta(days=days)).isoformat()
+    cutoff_dt = now - timedelta(days=days)
+    sql_cutoff = (cutoff_dt - timedelta(hours=14)).isoformat()
 
     with get_db() as conn:
-        profile = dict(conn.execute("SELECT * FROM user_profile WHERE id = 1").fetchone())
-        readings = conn.execute(
-            "SELECT timestamp, glucose FROM glucose_readings WHERE timestamp >= ? ORDER BY timestamp ASC",
-            (cutoff,),
+        prof_row = conn.execute("SELECT * FROM user_profile WHERE id = 1").fetchone()
+        profile = dict(prof_row) if prof_row else {
+            "id": 1,
+            "name": "Paziente",
+            "age": 34,
+            "diabetes_type": "Tipo 1",
+            "target_low": 70,
+            "target_high": 180,
+            "carb_ratio": 10.0,
+            "isf": 45.0,
+            "basal_units": 18.0,
+        }
+        raw_readings = conn.execute(
+            "SELECT id, timestamp, glucose FROM glucose_readings WHERE timestamp >= ? ORDER BY timestamp ASC, id ASC",
+            (sql_cutoff,),
         ).fetchall()
-        events = conn.execute(
-            "SELECT timestamp, event_type, carbs, insulin_units, insulin_type "
-            "FROM events WHERE timestamp >= ? ORDER BY timestamp ASC",
-            (cutoff,),
+        raw_events = conn.execute(
+            "SELECT id, timestamp, event_type, carbs, insulin_units, insulin_type "
+            "FROM events WHERE timestamp >= ? ORDER BY timestamp ASC, id ASC",
+            (sql_cutoff,),
         ).fetchall()
-        vitals = conn.execute(
-            "SELECT timestamp, heart_rate, hrv, stress_level, sleep_hours, sleep_score "
-            "FROM vitals WHERE timestamp >= ? ORDER BY timestamp ASC",
-            (cutoff,),
+        raw_vitals = conn.execute(
+            "SELECT id, timestamp, heart_rate, hrv, stress_level, sleep_hours, sleep_score "
+            "FROM vitals WHERE timestamp >= ? ORDER BY timestamp ASC, id ASC",
+            (sql_cutoff,),
         ).fetchall()
         open_anomalies = [
             dict(a)
@@ -573,8 +686,30 @@ def compute_endocrinology_report(days: int = 14) -> Dict[str, Any]:
             ).fetchall()
         ]
 
-    vals = np.array([float(r["glucose"]) for r in readings], dtype=float)
-    tss = [datetime.fromisoformat(r["timestamp"]) for r in readings]
+    parsed_readings: List[Tuple[datetime, Any]] = []
+    for r in raw_readings:
+        dt = _parse_utc_iso(r["timestamp"])
+        if dt is not None and dt >= cutoff_dt:
+            parsed_readings.append((dt, r))
+    if not parsed_readings:
+        return {"error": "Nessun dato disponibile"}
+    parsed_readings.sort(key=lambda item: (item[0], item[1]["id"]))
+
+    parsed_events: List[Tuple[datetime, Any]] = []
+    for e in raw_events:
+        dt = _parse_utc_iso(e["timestamp"])
+        if dt is not None and dt >= cutoff_dt:
+            parsed_events.append((dt, e))
+    parsed_events.sort(key=lambda item: (item[0], item[1]["id"]))
+
+    vitals: List[Any] = []
+    for v in raw_vitals:
+        dt = _parse_utc_iso(v["timestamp"])
+        if dt is not None and dt >= cutoff_dt:
+            vitals.append(v)
+
+    vals = np.array([float(r["glucose"]) for _, r in parsed_readings], dtype=float)
+    tss = [dt for dt, _ in parsed_readings]
 
     # 1. TITR (Time in Tight Range 70-140 mg/dL)
     titr = float(np.mean((vals >= 70.0) & (vals <= 140.0)) * 100.0)
@@ -647,8 +782,8 @@ def compute_endocrinology_report(days: int = 14) -> Dict[str, Any]:
 
     # 7. TDD (Total Daily Dose), Basal/Bolus split & Post-Prandial Δ2h
     active_days = max(1, len(daily_risks))
-    total_bolus = sum(float(e["insulin_units"] or 0) for e in events if e["event_type"] == "insulin" and e["insulin_type"] != "basal")
-    total_basal = sum(float(e["insulin_units"] or 0) for e in events if e["event_type"] == "insulin" and e["insulin_type"] == "basal")
+    total_bolus = sum(float(e["insulin_units"] or 0) for _, e in parsed_events if e["event_type"] == "insulin" and e["insulin_type"] != "basal")
+    total_basal = sum(float(e["insulin_units"] or 0) for _, e in parsed_events if e["event_type"] == "insulin" and e["insulin_type"] == "basal")
     avg_bolus_day = total_bolus / active_days
     avg_basal_day = total_basal / active_days if total_basal > 0 else float(profile.get("basal_units", 18.0))
     tdd = round(avg_bolus_day + avg_basal_day, 1)
@@ -657,10 +792,9 @@ def compute_endocrinology_report(days: int = 14) -> Dict[str, Any]:
 
     # Post-prandial excursion (mean peak - pre-meal within +2h of meals)
     meal_deltas = []
-    for e in events:
+    for mt, e in parsed_events:
         if e["event_type"] != "meal":
             continue
-        mt = datetime.fromisoformat(e["timestamp"])
         pre = [float(v) for ts, v in zip(tss, vals) if -15 <= (ts - mt).total_seconds() / 60.0 <= 5]
         post = [float(v) for ts, v in zip(tss, vals) if 15 <= (ts - mt).total_seconds() / 60.0 <= 135]
         if pre and post:
@@ -755,6 +889,100 @@ def compute_endocrinology_report(days: int = 14) -> Dict[str, Any]:
     }
 
 
+def apply_live_patient_report(
+    patient: Dict[str, Any],
+    live_report: Optional[Dict[str, Any]],
+    latest_glucose: Optional[Dict[str, Any]],
+    latest_vital: Optional[Dict[str, Any]] = None,
+    profile: Optional[Any] = None,
+) -> List[Dict[str, str]]:
+    """
+    Synchronize live CGM, wearable vitals, profile, and endocrinology KPIs onto a
+    live patient record dict, resetting window-derived KPIs/alerts cleanly when
+    live_report has an error or readings are missing.
+    """
+    if profile is not None:
+        p_keys = profile.keys() if hasattr(profile, "keys") else ()
+        if "name" in p_keys:
+            patient["full_name"] = profile["name"]
+        if "age" in p_keys:
+            patient["age"] = profile["age"]
+        if "diabetes_type" in p_keys:
+            patient["diabetes_type"] = profile["diabetes_type"]
+        for field in ("target_low", "target_high", "carb_ratio", "isf", "basal_units"):
+            if field in p_keys:
+                patient[field] = profile[field]
+
+    if latest_vital is not None:
+        v_keys = latest_vital.keys() if hasattr(latest_vital, "keys") else ()
+        if "heart_rate" in v_keys:
+            patient["hr"] = latest_vital["heart_rate"]
+        if "hrv" in v_keys:
+            patient["hrv"] = latest_vital["hrv"]
+        if "spo2" in v_keys:
+            patient["spo2"] = latest_vital["spo2"]
+        if "systolic_bp" in v_keys:
+            patient["bp_sys"] = latest_vital["systolic_bp"]
+        if "diastolic_bp" in v_keys:
+            patient["bp_dia"] = latest_vital["diastolic_bp"]
+
+    if latest_glucose is not None:
+        patient["current_glucose"] = round(float(latest_glucose["glucose"]), 1)
+        patient["trend_arrow"] = latest_glucose["trend_arrow"]
+    else:
+        patient["current_glucose"] = 0.0
+        patient["trend_arrow"] = "→"
+
+    if live_report and "error" not in live_report:
+        k = live_report["endocrinology_kpis"]
+        b = live_report["base_metrics"]
+        w = live_report["wearable_summary"]
+        patient["tir"] = b["tir"]["in_range"]
+        patient["titr"] = k["titr_70_140"]
+        patient["tbr"] = round(b["tir"]["low"] + b["tir"]["very_low"], 1)
+        patient["tar"] = round(b["tir"]["high"] + b["tir"]["very_high"], 1)
+        patient["gmi"] = b["gmi"]
+        patient["cv"] = b["cv"]
+        patient["gri"] = k["gri"]
+        patient["gri_zone"] = k["gri_zone"]
+        patient["tdd"] = k["tdd"]
+        patient["stress_level"] = int(round(w["avg_stress"]))
+        patient["sleep_hours"] = w["avg_sleep_hours"]
+        patient["sensor_active_pct"] = k["sensor_active_pct"]
+        alerts = [
+            {"priority": n["priority"], "title": n["title"], "detail": n["detail"]}
+            for n in live_report.get("notifications", [])
+        ]
+    else:
+        v_keys = latest_vital.keys() if (latest_vital is not None and hasattr(latest_vital, "keys")) else ()
+        raw_stress = (
+            latest_vital["stress_level"]
+            if ("stress_level" in v_keys and latest_vital["stress_level"] is not None)
+            else None
+        )
+        raw_sleep = (
+            latest_vital["sleep_hours"]
+            if ("sleep_hours" in v_keys and latest_vital["sleep_hours"] is not None)
+            else None
+        )
+        patient["tir"] = 0.0
+        patient["titr"] = 0.0
+        patient["tbr"] = 0.0
+        patient["tar"] = 0.0
+        patient["gmi"] = 0.0
+        patient["cv"] = 0.0
+        patient["gri"] = 0.0
+        patient["gri_zone"] = "N/D"
+        patient["tdd"] = 0.0
+        patient["stress_level"] = int(round(float(raw_stress))) if raw_stress is not None else 28
+        patient["sleep_hours"] = round(float(raw_sleep), 1) if raw_sleep is not None else 7.4
+        patient["sensor_active_pct"] = 0.0
+        alerts = []
+
+    patient["alerts"] = alerts
+    return alerts
+
+
 def compute_cohort_dashboard(
     scope: str = "institute",
     physician: str = "Dr.ssa Elena Conti",
@@ -770,46 +998,54 @@ def compute_cohort_dashboard(
     live_report = compute_endocrinology_report(days=days)
 
     with get_db() as conn:
-        latest_g = conn.execute(
-            "SELECT glucose, trend_arrow FROM glucose_readings ORDER BY timestamp DESC LIMIT 1"
+        latest_g = _fetch_latest_valid_row(
+            conn, "glucose_readings", "id, timestamp, glucose, trend_arrow"
+        )
+        latest_v = _fetch_latest_valid_row(
+            conn, "vitals", "heart_rate, hrv, spo2, systolic_bp, diastolic_bp, stress_level, sleep_hours"
+        )
+        prof_row = conn.execute("SELECT * FROM user_profile WHERE id = 1").fetchone()
+        live_row = conn.execute(
+            "SELECT * FROM hospital_patients WHERE is_live_patient = 1 ORDER BY id ASC LIMIT 1"
         ).fetchone()
 
-        if "error" not in live_report and latest_g:
-            k = live_report["endocrinology_kpis"]
-            b = live_report["base_metrics"]
-            w = live_report["wearable_summary"]
-            p = live_report["patient"]
-            live_alerts = [
-                {"priority": n["priority"], "title": n["title"], "detail": n["detail"]}
-                for n in live_report.get("notifications", [])
-            ]
+        if live_row is not None:
+            synced = dict(live_row)
+            live_alerts = apply_live_patient_report(
+                synced,
+                live_report=live_report,
+                latest_glucose=latest_g,
+                latest_vital=latest_v,
+                profile=prof_row,
+            )
             conn.execute(
                 """
                 UPDATE hospital_patients
                 SET full_name = ?, age = ?, diabetes_type = ?, current_glucose = ?, trend_arrow = ?,
                     tir = ?, titr = ?, tbr = ?, tar = ?, gmi = ?, cv = ?, gri = ?, gri_zone = ?,
                     tdd = ?, stress_level = ?, sleep_hours = ?, sensor_active_pct = ?, alerts_json = ?
-                WHERE is_live_patient = 1
+                WHERE id = ?
                 """,
                 (
-                    p["name"],
-                    p["age"],
-                    p["diabetes_type"],
-                    float(latest_g["glucose"]),
-                    latest_g["trend_arrow"],
-                    b["tir"]["in_range"],
-                    k["titr_70_140"],
-                    round(b["tir"]["low"] + b["tir"]["very_low"], 1),
-                    round(b["tir"]["high"] + b["tir"]["very_high"], 1),
-                    b["gmi"],
-                    b["cv"],
-                    k["gri"],
-                    k["gri_zone"],
-                    k["tdd"],
-                    int(round(w["avg_stress"])),
-                    w["avg_sleep_hours"],
-                    k["sensor_active_pct"],
+                    synced["full_name"],
+                    synced["age"],
+                    synced["diabetes_type"],
+                    synced["current_glucose"],
+                    synced["trend_arrow"],
+                    synced["tir"],
+                    synced["titr"],
+                    synced["tbr"],
+                    synced["tar"],
+                    synced["gmi"],
+                    synced["cv"],
+                    synced["gri"],
+                    synced["gri_zone"],
+                    synced["tdd"],
+                    synced["stress_level"],
+                    synced["sleep_hours"],
+                    synced["sensor_active_pct"],
                     json.dumps(live_alerts, ensure_ascii=False),
+                    synced["id"],
                 ),
             )
             conn.commit()
@@ -908,7 +1144,11 @@ def build_therapeutic_decision_support(
     stress = int(patient.get("stress_level", 30))
     sleep_h = float(patient.get("sleep_hours", 7.2))
     basal_u = float(patient.get("basal_units", 18.0))
-    med_names = " ".join((m.get("name", "") + " " + m.get("category", "")).lower() for m in meds if m.get("active", 1))
+    med_names = " ".join(
+        f"{m.get('name') or ''} {m.get('category') or ''}".lower()
+        for m in meds
+        if m.get("active", 1)
+    )
 
     # 1. Hypoglycemia / TBR > 4%
     if tbr >= 4.0:
@@ -924,7 +1164,14 @@ def build_therapeutic_decision_support(
     # 2. Hyperglycemia / TAR > 25%
     if tar > 25.0:
         if "tipo 2" in dtype.lower():
-            if "glp-1" not in med_names and "semaglutide" not in med_names:
+            glp1_sglt2_tokens = (
+                "glp-1", "glp1", "glp1_ra", "semaglutide", "ozempic", "rybelsus", "wegovy",
+                "liraglutide", "victoza", "saxenda", "dulaglutide", "trulicity",
+                "tirzepatide", "mounjaro", "exenatide", "byetta", "bydureon", "lixisenatide",
+                "sglt2", "sglt2i", "empagliflozin", "jardiance", "dapagliflozin",
+                "forxiga", "farxiga", "canagliflozin", "invokana", "ertugliflozin", "steglatro",
+            )
+            if not any(tok in med_names for tok in glp1_sglt2_tokens):
                 options.append({
                     "category": "Integrazione Farmacologica",
                     "priority": "high",

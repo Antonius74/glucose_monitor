@@ -1,9 +1,77 @@
+import re
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from contextlib import contextmanager
-from typing import Iterator
+from typing import Any, Dict, Iterator, Optional
 
 DB_PATH = Path(__file__).resolve().parent.parent / "glucose_monitor.db"
+
+_ALLOWED_LATEST_TABLES = {"glucose_readings", "vitals"}
+_VALID_COL_TOKEN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _parse_utc_iso(ts_str: Any) -> Optional[datetime]:
+    """Parse an ISO-8601 timestamp string into a UTC-aware datetime, or None if invalid."""
+    if not ts_str or not isinstance(ts_str, str):
+        return None
+    s = ts_str.strip()
+    if not s:
+        return None
+    if s.endswith(("Z", "z")):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def _fetch_latest_valid_row(
+    conn: Any,
+    table: str,
+    columns: str = "*",
+) -> Optional[Dict[str, Any]]:
+    """
+    Fetch the latest row by parsed UTC timestamp (tie-breaking on id DESC),
+    ignoring rows with unparseable timestamps and avoiding SQL lexicographical
+    +HH:MM / corrupt-string hijacking or top-N saturation bypasses.
+    """
+    if table not in _ALLOWED_LATEST_TABLES:
+        raise ValueError(f"Unsupported table for latest-row lookup: {table}")
+
+    if not isinstance(columns, str):
+        raise ValueError("columns must be a string")
+    raw_col = columns.strip()
+    if not raw_col:
+        raise ValueError("columns cannot be empty")
+
+    if raw_col == "*":
+        col_expr = "*"
+    else:
+        col_tokens = [c.strip() for c in raw_col.split(",")]
+        if any(not tok or not _VALID_COL_TOKEN_RE.fullmatch(tok) for tok in col_tokens):
+            raise ValueError(f"Invalid column specification: {columns!r}")
+        col_expr = ", ".join(col_tokens)
+
+    best_dt: Optional[datetime] = None
+    best_id: Optional[int] = None
+    for r in conn.execute(f"SELECT id, timestamp FROM {table}"):
+        dt = _parse_utc_iso(r["timestamp"])
+        if dt is None:
+            continue
+        row_id = int(r["id"])
+        if best_dt is None or dt > best_dt or (dt == best_dt and row_id > best_id):
+            best_dt = dt
+            best_id = row_id
+
+    if best_id is None:
+        return None
+
+    row = conn.execute(f"SELECT {col_expr} FROM {table} WHERE id = ?", (best_id,)).fetchone()
+    return dict(row) if row is not None else None
 
 
 def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
@@ -118,6 +186,7 @@ def init_db() -> None:
 
             CREATE TABLE IF NOT EXISTS doctor_notes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                patient_id INTEGER,
                 timestamp TEXT NOT NULL,
                 author TEXT NOT NULL DEFAULT 'Dr. Endocrinologo',
                 model TEXT DEFAULT '',
@@ -194,6 +263,8 @@ def init_db() -> None:
         _ensure_column(conn, "hospital_patients", "bp_sys", "INTEGER NOT NULL DEFAULT 120")
         _ensure_column(conn, "hospital_patients", "bp_dia", "INTEGER NOT NULL DEFAULT 78")
         _ensure_column(conn, "hospital_patients", "clinical_notes", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "doctor_notes", "patient_id", "INTEGER")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_doctor_notes_patient ON doctor_notes(patient_id, id DESC)")
 
         cur = conn.execute("SELECT COUNT(*) FROM user_profile WHERE id = 1")
         if cur.fetchone()[0] == 0:
@@ -260,9 +331,12 @@ def init_db() -> None:
 
 @contextmanager
 def get_db() -> Iterator[sqlite3.Connection]:
-    """Yield a SQLite connection with row_factory enabled."""
-    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
+    """Yield a SQLite connection with WAL mode, busy timeout, and row_factory enabled."""
+    conn = sqlite3.connect(str(DB_PATH), timeout=15.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=15000;")
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
     try:
         yield conn
     finally:

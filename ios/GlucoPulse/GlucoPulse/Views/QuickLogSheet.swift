@@ -7,6 +7,12 @@ struct QuickLogSheet: View {
     @State private var logType = "meal"
     @State private var title = ""
     @State private var value = ""
+    @State private var errorMessage: String?
+    @State private var isSubmitting = false
+
+    private var unit: String {
+        api.dashboard?.profile.unit ?? "mg/dL"
+    }
 
     var body: some View {
         NavigationStack {
@@ -15,38 +21,98 @@ struct QuickLogSheet: View {
                     Text("🍽️ Pasto (g CHO)").tag("meal")
                     Text("💉 Insulina (U)").tag("insulin")
                     Text("🏃 Attività (min)").tag("exercise")
-                    Text("🩸 Glicemia (mg/dL)").tag("glucose")
+                    Text("🩸 Glicemia (\(unit))").tag("glucose")
                 }
 
                 if logType != "glucose" {
                     TextField("Descrizione", text: $title)
                 }
+
                 TextField(valuePlaceholder, text: $value)
                     .keyboardType(.decimalPad)
-            }
-            .navigationTitle("Registra Evento")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Annulla") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Salva") {
-                        Task {
-                            let num = Double(value) ?? 0
-                            if logType == "glucose" {
-                                await api.ingestGlucose(num, source: "ios_manual")
-                            } else if logType == "meal" {
-                                await api.logEvent(type: "meal", title: title.isEmpty ? "Pasto" : title, carbs: num)
-                            } else if logType == "insulin" {
-                                await api.logEvent(type: "insulin", title: title.isEmpty ? "Bolo" : title, insulin: num)
-                            } else {
-                                await api.logEvent(type: "exercise", title: title.isEmpty ? "Attività" : title, duration: Int(num))
-                            }
-                            dismiss()
-                        }
+
+                if let errorMessage {
+                    Section {
+                        Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.red)
                     }
                 }
             }
+            .navigationTitle("Registra Evento")
+            .interactiveDismissDisabled(isSubmitting)
+            .onChange(of: logType) { _, _ in
+                errorMessage = nil
+            }
+            .onChange(of: title) { _, _ in
+                errorMessage = nil
+            }
+            .onChange(of: value) { _, _ in
+                errorMessage = nil
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Annulla") { dismiss() }
+                        .disabled(isSubmitting)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        Task { await submit() }
+                    } label: {
+                        if isSubmitting {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Text("Salva")
+                        }
+                    }
+                    .disabled(isSubmitting)
+                }
+            }
+        }
+    }
+
+    private func submit() async {
+        errorMessage = nil
+        let result = QuickLogValidator.validate(
+            logType: logType,
+            title: title,
+            rawValue: value,
+            unit: unit
+        )
+
+        let validated: ValidatedLog
+        switch result {
+        case .success(let v):
+            validated = v
+        case .failure(let err):
+            errorMessage = err.message
+            return
+        }
+
+        isSubmitting = true
+        defer { isSubmitting = false }
+
+        let success: Bool
+        switch validated.logType {
+        case "glucose":
+            success = await api.ingestGlucose(validated.mgdlGlucose ?? validated.numericValue, source: "ios_manual")
+        case "meal":
+            success = await api.logEvent(type: "meal", title: validated.title, carbs: validated.numericValue)
+        case "insulin":
+            success = await api.logEvent(type: "insulin", title: validated.title, insulin: validated.numericValue)
+        default:
+            success = await api.logEvent(
+                type: "exercise",
+                title: validated.title,
+                duration: validated.durationMinutes ?? Int(validated.numericValue.rounded())
+            )
+        }
+
+        if success {
+            dismiss()
+        } else {
+            errorMessage = api.lastError ?? "Salvataggio non riuscito. Verifica la connessione al server."
         }
     }
 
@@ -55,7 +121,7 @@ struct QuickLogSheet: View {
         case "meal": return "Carboidrati (g)"
         case "insulin": return "Unità (U)"
         case "exercise": return "Durata (min)"
-        default: return "Glicemia (mg/dL)"
+        default: return "Glicemia (\(unit))"
         }
     }
 }

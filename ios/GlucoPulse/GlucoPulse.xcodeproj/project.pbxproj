@@ -16,7 +16,20 @@
 		A10000070000000000000007 /* HealthKitView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000070000000000000007 /* HealthKitView.swift */; };
 		A10000080000000000000008 /* AssistantView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000080000000000000008 /* AssistantView.swift */; };
 		A10000090000000000000009 /* QuickLogSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000090000000000000009 /* QuickLogSheet.swift */; };
+		A10000120000000000000012 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000120000000000000012 /* Assets.xcassets */; };
+		A10000210000000000000021 /* ModelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000210000000000000021 /* ModelsTests.swift */; };
+		A10000220000000000000022 /* APIClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000220000000000000022 /* APIClientTests.swift */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		P10000010000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = E00000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E10000010000000000000001;
+			remoteInfo = GlucoPulse;
+		};
+/* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
 		B10000000000000000000000 /* GlucoPulse.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GlucoPulse.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -31,10 +44,21 @@
 		B10000090000000000000009 /* QuickLogSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickLogSheet.swift; sourceTree = "<group>"; };
 		B10000100000000000000010 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B10000110000000000000011 /* GlucoPulse.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = GlucoPulse.entitlements; sourceTree = "<group>"; };
+		B10000120000000000000012 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		B10000200000000000000020 /* GlucoPulseTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GlucoPulseTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		B10000210000000000000021 /* ModelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelsTests.swift; sourceTree = "<group>"; };
+		B10000220000000000000022 /* APIClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIClientTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		C10000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C10000020000000000000002 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -48,6 +72,7 @@
 			isa = PBXGroup;
 			children = (
 				D10000010000000000000001 /* GlucoPulse */,
+				D10000040000000000000004 /* GlucoPulseTests */,
 				D10000030000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -61,6 +86,7 @@
 				B10000040000000000000004 /* HealthKitManager.swift */,
 				B10000100000000000000010 /* Info.plist */,
 				B10000110000000000000011 /* GlucoPulse.entitlements */,
+				B10000120000000000000012 /* Assets.xcassets */,
 				D10000020000000000000002 /* Views */,
 			);
 			path = GlucoPulse;
@@ -82,8 +108,18 @@
 			isa = PBXGroup;
 			children = (
 				B10000000000000000000000 /* GlucoPulse.app */,
+				B10000200000000000000020 /* GlucoPulseTests.xctest */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		D10000040000000000000004 /* GlucoPulseTests */ = {
+			isa = PBXGroup;
+			children = (
+				B10000210000000000000021 /* ModelsTests.swift */,
+				B10000220000000000000022 /* APIClientTests.swift */,
+			);
+			path = GlucoPulseTests;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -95,6 +131,7 @@
 			buildPhases = (
 				E20000010000000000000001 /* Sources */,
 				C10000010000000000000001 /* Frameworks */,
+				R10000010000000000000001 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -105,6 +142,24 @@
 			productReference = B10000000000000000000000 /* GlucoPulse.app */;
 			productType = "com.apple.product-type.application";
 		};
+		E10000020000000000000002 /* GlucoPulseTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F10000030000000000000003 /* Build configuration list for PBXNativeTarget "GlucoPulseTests" */;
+			buildPhases = (
+				E20000020000000000000002 /* Sources */,
+				C10000020000000000000002 /* Frameworks */,
+				R10000020000000000000002 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				T10000010000000000000001 /* PBXTargetDependency */,
+			);
+			name = GlucoPulseTests;
+			productName = GlucoPulseTests;
+			productReference = B10000200000000000000020 /* GlucoPulseTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -114,6 +169,11 @@
 				BuildIndependentTargetsInParallel = 1;
 				LastSwiftUpdateCheck = 1540;
 				LastUpgradeCheck = 1540;
+				TargetAttributes = {
+					E10000020000000000000002 = {
+						TestTargetID = E10000010000000000000001;
+					};
+				};
 			};
 			buildConfigurationList = F10000010000000000000001 /* Build configuration list for PBXProject "GlucoPulse" */;
 			compatibilityVersion = "Xcode 14.0";
@@ -130,9 +190,28 @@
 			projectRoot = "";
 			targets = (
 				E10000010000000000000001 /* GlucoPulse */,
+				E10000020000000000000002 /* GlucoPulseTests */,
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		R10000010000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000120000000000000012 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		R10000020000000000000002 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		E20000010000000000000001 /* Sources */ = {
@@ -151,7 +230,24 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		E20000020000000000000002 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000210000000000000021 /* ModelsTests.swift in Sources */,
+				A10000220000000000000022 /* APIClientTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		T10000010000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E10000010000000000000001 /* GlucoPulse */;
+			targetProxy = P10000010000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		F20000010000000000000001 /* Debug */ = {
@@ -179,9 +275,12 @@
 		F20000030000000000000003 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = GlucoPulse/GlucoPulse.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_TESTABILITY = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = GlucoPulse/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -198,6 +297,8 @@
 		F20000040000000000000004 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = GlucoPulse/GlucoPulse.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -211,6 +312,42 @@
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		F20000050000000000000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.antoniolatela.GlucoPulseTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/GlucoPulse.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/GlucoPulse";
+			};
+			name = Debug;
+		};
+		F20000060000000000000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.antoniolatela.GlucoPulseTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/GlucoPulse.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/GlucoPulse";
 			};
 			name = Release;
 		};
@@ -231,6 +368,15 @@
 			buildConfigurations = (
 				F20000030000000000000003 /* Debug */,
 				F20000040000000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F10000030000000000000003 /* Build configuration list for PBXNativeTarget "GlucoPulseTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F20000050000000000000005 /* Debug */,
+				F20000060000000000000006 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

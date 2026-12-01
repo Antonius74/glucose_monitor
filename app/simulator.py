@@ -1,8 +1,8 @@
 import math
 import random
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Any, Tuple, List
-from .database import get_db
+from typing import Dict, Any, Tuple, List, Optional
+from .database import get_db, _parse_utc_iso, _fetch_latest_valid_row
 
 
 def compute_trend_arrow(rate_mg_per_min: float) -> str:
@@ -60,11 +60,13 @@ def calculate_iob_cob(conn, ref_time: datetime) -> Tuple[float, float, float, fl
     instantaneous glucose-raising rate from carbs,
     and exercise glucose uptake rate.
     """
-    lookback = (ref_time - timedelta(hours=6)).isoformat()
+    ref_utc = ref_time.replace(tzinfo=timezone.utc) if ref_time.tzinfo is None else ref_time.astimezone(timezone.utc)
+    lookback = (ref_utc - timedelta(hours=30)).isoformat()
+    lookahead = (ref_utc + timedelta(hours=24)).isoformat()
     rows = conn.execute(
         "SELECT timestamp, event_type, carbs, glycemic_index, insulin_units, insulin_type, duration_min, intensity "
         "FROM events WHERE timestamp >= ? AND timestamp <= ?",
-        (lookback, ref_time.isoformat()),
+        (lookback, lookahead),
     ).fetchall()
 
     profile = conn.execute("SELECT carb_ratio, isf FROM user_profile WHERE id = 1").fetchone()
@@ -79,9 +81,11 @@ def calculate_iob_cob(conn, ref_time: datetime) -> Tuple[float, float, float, fl
     exercise_drop_per_min = 0.0
 
     for row in rows:
-        ev_time = datetime.fromisoformat(row["timestamp"])
-        mins = (ref_time - ev_time).total_seconds() / 60.0
-        if mins < 0:
+        ev_time = _parse_utc_iso(row["timestamp"])
+        if ev_time is None:
+            continue
+        mins = (ref_utc - ev_time).total_seconds() / 60.0
+        if mins < 0 or mins > 360:
             continue
 
         if row["event_type"] == "insulin" and row["insulin_units"]:
@@ -197,16 +201,37 @@ def seed_initial_data(days: int = 14) -> None:
                 if v_time > now:
                     break
                 is_night = h < 6 or h >= 23
-                hr = rng.randint(54, 66) if is_night else rng.randint(68, 88)
-                hrv = rng.randint(52, 78) if is_night else rng.randint(35, 58)
+                hr = rng.randint(54, 66) if is_night else rng.randint(68, 86)
+                hrv = rng.randint(52, 78) if is_night else rng.randint(38, 60)
                 sys_bp = rng.randint(108, 122) if is_night else rng.randint(115, 130)
                 dia_bp = rng.randint(66, 76) if is_night else rng.randint(72, 82)
-                spo2 = round(rng.uniform(96.5, 99.2), 1)
+                spo2 = round(rng.uniform(96.8, 99.2), 1)
                 temp = round(rng.uniform(36.2, 36.8), 1)
-                steps = 0 if is_night else rng.randint(450, 1600) * (h // 2)
-                sleep_score = rng.randint(74, 92)
+                steps = 0 if is_night else rng.randint(450, 1500) * max(1, (h - 4) // 2)
+                sleep_score = rng.randint(75, 92)
+                stress_level = rng.randint(16, 28) if is_night else rng.randint(20, 40)
+                sleep_hours = round(rng.uniform(6.9, 8.0), 1)
+                deep_sleep_min = rng.randint(80, 118)
+                active_calories = 0 if is_night else min(950, rng.randint(40, 110) * max(1, (h - 4) // 2))
+                resting_hr = rng.randint(57, 63)
                 vitals_to_insert.append(
-                    (v_time.isoformat(), hr, hrv, sys_bp, dia_bp, spo2, temp, min(steps, 12500), sleep_score)
+                    (
+                        v_time.isoformat(),
+                        hr,
+                        hrv,
+                        sys_bp,
+                        dia_bp,
+                        spo2,
+                        temp,
+                        min(steps, 12500),
+                        sleep_score,
+                        stress_level,
+                        sleep_hours,
+                        deep_sleep_min,
+                        active_calories,
+                        resting_hr,
+                        "apple_watch",
+                    )
                 )
 
         conn.executemany(
@@ -215,8 +240,8 @@ def seed_initial_data(days: int = 14) -> None:
             events_to_insert,
         )
         conn.executemany(
-            "INSERT INTO vitals (timestamp, heart_rate, hrv, systolic_bp, diastolic_bp, spo2, body_temp, steps, sleep_score) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO vitals (timestamp, heart_rate, hrv, systolic_bp, diastolic_bp, spo2, body_temp, steps, sleep_score, stress_level, sleep_hours, deep_sleep_min, active_calories, resting_hr, device_source) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             vitals_to_insert,
         )
 
@@ -311,19 +336,19 @@ def step_simulation(force: bool = False) -> Dict[str, Any] | None:
             return None
 
         scenario = profile["simulation_scenario"] if profile else "normal"
-        last = conn.execute(
-            "SELECT * FROM glucose_readings ORDER BY timestamp DESC LIMIT 1"
-        ).fetchone()
+        last = _fetch_latest_valid_row(conn, "glucose_readings")
 
         now = datetime.now(timezone.utc).replace(microsecond=0)
         last_glucose = float(last["glucose"]) if last else 115.0
         last_rate = float(last["trend_rate"]) if last else 0.0
 
-        # Ensure strictly increasing timestamp even if forced rapidly
+        # Ensure strictly increasing UTC timestamp even if forced rapidly
         if last:
-            last_dt = datetime.fromisoformat(last["timestamp"])
-            if now <= last_dt:
-                now = last_dt + timedelta(seconds=30)
+            last_dt_raw = _parse_utc_iso(last["timestamp"])
+            if last_dt_raw is not None:
+                last_dt = last_dt_raw.replace(microsecond=0)
+                if now <= last_dt_raw:
+                    now = last_dt + timedelta(seconds=30)
 
         iob, cob, ins_drop, carb_rise, ex_drop = calculate_iob_cob(conn, now)
 
@@ -348,7 +373,7 @@ def step_simulation(force: bool = False) -> Dict[str, Any] | None:
         # Smooth rate with momentum
         smoothed_rate = 0.65 * raw_rate + 0.35 * last_rate
         new_glucose = max(40.0, min(380.0, last_glucose + smoothed_rate * dt_min + noise))
-        actual_rate = (new_glucose - last_glucose) / dt_min
+        actual_rate = max(-4.5, min(4.5, (new_glucose - last_glucose) / dt_min))
         arrow = compute_trend_arrow(actual_rate)
 
         conn.execute(
@@ -366,22 +391,76 @@ def step_simulation(force: bool = False) -> Dict[str, Any] | None:
         )
 
         # Periodically update vitals (~every 10 readings or if last vital > 5 min old)
-        last_vital = conn.execute("SELECT * FROM vitals ORDER BY timestamp DESC LIMIT 1").fetchone()
-        if not last_vital or (now - datetime.fromisoformat(last_vital["timestamp"])).total_seconds() >= 300:
-            base_hr = last_vital["heart_rate"] if last_vital else 72
-            hr = max(48, min(165, int(base_hr + random.randint(-3, 3) + (8 if ex_drop > 0.2 else 0))))
-            hrv = max(20, min(110, int((last_vital["hrv"] if last_vital else 50) + random.randint(-3, 3))))
-            sys_bp = max(95, min(155, int((last_vital["systolic_bp"] if last_vital else 118) + random.randint(-2, 2))))
-            dia_bp = max(60, min(98, int((last_vital["diastolic_bp"] if last_vital else 76) + random.randint(-2, 2))))
-            spo2 = round(max(94.0, min(100.0, (last_vital["spo2"] if last_vital else 98.2) + random.uniform(-0.2, 0.2))), 1)
-            temp = round(max(35.8, min(38.0, (last_vital["body_temp"] if last_vital else 36.5) + random.uniform(-0.05, 0.05))), 1)
-            steps = (last_vital["steps"] if last_vital else 4500) + random.randint(15, 120)
-            sleep_score = last_vital["sleep_score"] if last_vital else 82
-            stress_level = max(5, min(95, int((last_vital["stress_level"] if last_vital and "stress_level" in last_vital.keys() else 28) + random.randint(-3, 3))))
-            sleep_hours = last_vital["sleep_hours"] if last_vital and "sleep_hours" in last_vital.keys() else 7.4
-            deep_sleep_min = last_vital["deep_sleep_min"] if last_vital and "deep_sleep_min" in last_vital.keys() else 95
-            active_calories = (last_vital["active_calories"] if last_vital and "active_calories" in last_vital.keys() else 320) + random.randint(2, 18)
-            resting_hr = last_vital["resting_hr"] if last_vital and "resting_hr" in last_vital.keys() else 60
+        last_vital = _fetch_latest_valid_row(conn, "vitals")
+        last_vital_dt = _parse_utc_iso(last_vital["timestamp"]) if last_vital else None
+        if not last_vital or last_vital_dt is None or (now - last_vital_dt).total_seconds() >= 300:
+            is_night = now.hour < 6 or now.hour >= 23
+            last_hr = int(last_vital["heart_rate"]) if last_vital else 72
+            target_hr = (62 if is_night else 74) + (12 if ex_drop > 0.2 else 0)
+            hr = max(48, min(165, int(round(last_hr + 0.15 * (target_hr - last_hr) + random.randint(-2, 2)))))
+
+            last_hrv = int(last_vital["hrv"]) if last_vital else 50
+            target_hrv = 60 if is_night else 48
+            hrv = max(20, min(110, int(round(last_hrv + 0.12 * (target_hrv - last_hrv) + random.randint(-2, 2)))))
+
+            last_sys = int(last_vital["systolic_bp"]) if last_vital else 118
+            target_sys = 114 if is_night else 120
+            sys_bp = max(95, min(155, int(round(last_sys + 0.15 * (target_sys - last_sys) + random.randint(-2, 2)))))
+
+            last_dia = int(last_vital["diastolic_bp"]) if last_vital else 76
+            target_dia = 72 if is_night else 78
+            dia_bp = max(60, min(98, int(round(last_dia + 0.15 * (target_dia - last_dia) + random.randint(-2, 2)))))
+
+            last_spo2 = float(last_vital["spo2"]) if last_vital else 98.2
+            spo2 = round(max(94.0, min(100.0, last_spo2 + 0.2 * (98.2 - last_spo2) + random.uniform(-0.15, 0.15))), 1)
+
+            last_temp = float(last_vital["body_temp"]) if last_vital else 36.5
+            temp = round(max(35.8, min(38.0, last_temp + 0.2 * (36.5 - last_temp) + random.uniform(-0.04, 0.04))), 1)
+
+            new_day = last_vital_dt is None or last_vital_dt.date() < now.date()
+            prev_steps = 0 if new_day else int(last_vital["steps"])
+            prev_cals = 0 if new_day else (
+                int(last_vital["active_calories"])
+                if "active_calories" in last_vital.keys() and last_vital["active_calories"] is not None
+                else 0
+            )
+            step_inc = 0 if now.hour < 6 else random.randint(15, 120)
+            cal_inc = 0 if now.hour < 6 else random.randint(2, 18)
+            steps = min(35000, prev_steps + step_inc)
+            active_calories = min(4000, prev_cals + cal_inc)
+
+            last_ss = int(last_vital["sleep_score"]) if last_vital and last_vital["sleep_score"] is not None else 82
+            sleep_score = max(0, min(100, int(round(last_ss + 0.15 * (82 - last_ss)))))
+
+            last_stress = (
+                int(last_vital["stress_level"])
+                if last_vital and "stress_level" in last_vital.keys() and last_vital["stress_level"] is not None
+                else 28
+            )
+            target_stress = 22 if is_night else 28
+            stress_level = max(5, min(95, int(round(last_stress + 0.15 * (target_stress - last_stress) + random.randint(-2, 2)))))
+
+            last_sh = (
+                float(last_vital["sleep_hours"])
+                if last_vital and "sleep_hours" in last_vital.keys() and last_vital["sleep_hours"] is not None
+                else 7.4
+            )
+            sleep_hours = round(max(0.0, min(14.0, last_sh + 0.12 * (7.4 - last_sh))), 1)
+
+            last_ds = (
+                int(last_vital["deep_sleep_min"])
+                if last_vital and "deep_sleep_min" in last_vital.keys() and last_vital["deep_sleep_min"] is not None
+                else 95
+            )
+            deep_sleep_min = max(0, min(300, int(round(last_ds + 0.12 * (95 - last_ds)))))
+
+            last_rhr = (
+                int(last_vital["resting_hr"])
+                if last_vital and "resting_hr" in last_vital.keys() and last_vital["resting_hr"] is not None
+                else 60
+            )
+            resting_hr = max(40, min(110, int(round(last_rhr + 0.12 * (60 - last_rhr)))))
+
             conn.execute(
                 "INSERT INTO vitals (timestamp, heart_rate, hrv, systolic_bp, diastolic_bp, spo2, body_temp, steps, sleep_score, stress_level, sleep_hours, deep_sleep_min, active_calories, resting_hr, device_source) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -407,22 +486,28 @@ def sync_smart_device(provider: str, payload: Dict[str, Any] | None = None) -> D
     """
     now = datetime.now(timezone.utc).replace(microsecond=0)
     with get_db() as conn:
-        last_vital = conn.execute("SELECT * FROM vitals ORDER BY timestamp DESC LIMIT 1").fetchone()
+        last_vital = _fetch_latest_valid_row(conn, "vitals")
+        if last_vital:
+            last_vital_dt_raw = _parse_utc_iso(last_vital["timestamp"])
+            if last_vital_dt_raw is not None:
+                last_vital_dt = last_vital_dt_raw.replace(microsecond=0)
+                if now <= last_vital_dt_raw:
+                    now = last_vital_dt + timedelta(seconds=1)
         p = payload or {}
 
-        hr = int(p.get("heart_rate") or (last_vital["heart_rate"] if last_vital else 72) + random.randint(-4, 6))
-        hrv = int(p.get("hrv") or max(18, min(115, (last_vital["hrv"] if last_vital else 50) + random.randint(-5, 5))))
-        sys_bp = int(p.get("systolic_bp") or (last_vital["systolic_bp"] if last_vital else 118))
-        dia_bp = int(p.get("diastolic_bp") or (last_vital["diastolic_bp"] if last_vital else 76))
-        spo2 = float(p.get("spo2") or round(random.uniform(97.2, 99.4), 1))
-        temp = float(p.get("body_temp") or round(random.uniform(36.3, 36.8), 1))
-        steps = int(p.get("steps") or (last_vital["steps"] if last_vital else 4800) + random.randint(150, 650))
-        sleep_score = int(p.get("sleep_score") or (last_vital["sleep_score"] if last_vital else 81))
-        stress_level = int(p.get("stress_level") or max(10, min(95, 100 - hrv + random.randint(-8, 12))))
-        sleep_hours = float(p.get("sleep_hours") or (last_vital["sleep_hours"] if last_vital and "sleep_hours" in last_vital.keys() else 7.3))
-        deep_sleep_min = int(p.get("deep_sleep_min") or (last_vital["deep_sleep_min"] if last_vital and "deep_sleep_min" in last_vital.keys() else 92))
-        active_calories = int(p.get("active_calories") or (last_vital["active_calories"] if last_vital and "active_calories" in last_vital.keys() else 340) + random.randint(25, 95))
-        resting_hr = int(p.get("resting_hr") or (last_vital["resting_hr"] if last_vital and "resting_hr" in last_vital.keys() else 59))
+        hr = int(p["heart_rate"]) if p.get("heart_rate") is not None else int((last_vital["heart_rate"] if last_vital else 72) + random.randint(-4, 6))
+        hrv = int(p["hrv"]) if p.get("hrv") is not None else max(18, min(115, int((last_vital["hrv"] if last_vital else 50) + random.randint(-5, 5))))
+        sys_bp = int(p["systolic_bp"]) if p.get("systolic_bp") is not None else int(last_vital["systolic_bp"] if last_vital else 118)
+        dia_bp = int(p["diastolic_bp"]) if p.get("diastolic_bp") is not None else int(last_vital["diastolic_bp"] if last_vital else 76)
+        spo2 = float(p["spo2"]) if p.get("spo2") is not None else round(random.uniform(97.2, 99.4), 1)
+        temp = float(p["body_temp"]) if p.get("body_temp") is not None else round(random.uniform(36.3, 36.8), 1)
+        steps = int(p["steps"]) if p.get("steps") is not None else int((last_vital["steps"] if last_vital else 4800) + random.randint(150, 650))
+        sleep_score = int(p["sleep_score"]) if p.get("sleep_score") is not None else int(last_vital["sleep_score"] if last_vital else 81)
+        stress_level = int(p["stress_level"]) if p.get("stress_level") is not None else max(10, min(95, 100 - hrv + random.randint(-8, 12)))
+        sleep_hours = float(p["sleep_hours"]) if p.get("sleep_hours") is not None else float(last_vital["sleep_hours"] if last_vital and "sleep_hours" in last_vital.keys() else 7.3)
+        deep_sleep_min = int(p["deep_sleep_min"]) if p.get("deep_sleep_min") is not None else int(last_vital["deep_sleep_min"] if last_vital and "deep_sleep_min" in last_vital.keys() else 92)
+        active_calories = int(p["active_calories"]) if p.get("active_calories") is not None else int((last_vital["active_calories"] if last_vital and "active_calories" in last_vital.keys() else 340) + random.randint(25, 95))
+        resting_hr = int(p["resting_hr"]) if p.get("resting_hr") is not None else int(last_vital["resting_hr"] if last_vital and "resting_hr" in last_vital.keys() else 59)
 
         conn.execute(
             "INSERT INTO vitals (timestamp, heart_rate, hrv, systolic_bp, diastolic_bp, spo2, body_temp, steps, sleep_score, stress_level, sleep_hours, deep_sleep_min, active_calories, resting_hr, device_source) "
@@ -436,13 +521,15 @@ def sync_smart_device(provider: str, payload: Dict[str, Any] | None = None) -> D
 
         # Optional workout auto-logging from wearable
         if p.get("workout_title"):
+            workout_min = int(p["workout_minutes"]) if p.get("workout_minutes") is not None else 35
+            workout_int = str(p["workout_intensity"]) if p.get("workout_intensity") is not None else "moderate"
             conn.execute(
                 "INSERT INTO events (timestamp, event_type, title, duration_min, intensity, notes) VALUES (?, 'exercise', ?, ?, ?, ?)",
                 (
                     now.isoformat(),
                     str(p["workout_title"]),
-                    int(p.get("workout_minutes") or 35),
-                    str(p.get("workout_intensity") or "moderate"),
+                    workout_min,
+                    workout_int,
                     f"Sync da {provider}",
                 ),
             )

@@ -71,17 +71,22 @@ glucose_monitor/
 │       └── styles.css       # Dark medical telemetry theme & print report styles
 ├── ios/
 │   └── GlucoPulse/          # Native iOS 17+ SwiftUI Xcode project
-│       ├── GlucoPulse.xcodeproj/project.pbxproj
-│       └── GlucoPulse/
-│           ├── GlucoPulseApp.swift
-│           ├── Models.swift
-│           ├── APIClient.swift
-│           ├── HealthKitManager.swift
-│           ├── Info.plist
-│           ├── GlucoPulse.entitlements
-│           └── Views/ (DashboardView, AnalyticsView, HealthKitView, AssistantView, QuickLogSheet)
+│       ├── GlucoPulse.xcodeproj/
+│       │   ├── project.pbxproj
+│       │   └── xcshareddata/xcschemes/GlucoPulse.xcscheme
+│       ├── GlucoPulse/
+│       │   ├── Assets.xcassets/
+│       │   ├── GlucoPulseApp.swift
+│       │   ├── Models.swift
+│       │   ├── APIClient.swift
+│       │   ├── HealthKitManager.swift
+│       │   ├── Info.plist
+│       │   ├── GlucoPulse.entitlements
+│       │   └── Views/ (DashboardView, AnalyticsView, HealthKitView, AssistantView, QuickLogSheet)
+│       └── GlucoPulseTests/ # 28 XCTest unit tests (ModelsTests.swift, APIClientTests.swift)
 ├── tests/
-│   └── test_api.py          # Automated pytest suite (9 integration & ML tests)
+│   ├── test_api.py          # Automated pytest suite (35 API, SQLite WAL, ML & Ollama resilience tests)
+│   └── e2e/                 # 191 end-to-end, browser CDP, iOS & adversarial tests across Tiers 1–5
 ├── requirements.txt
 └── .gitignore
 ```
@@ -189,8 +194,9 @@ python3 -m venv .venv
 # 2. Ensure Ollama is running locally with at least one model
 ollama list
 
-# 3. Run the automated test suite (9 tests)
-.venv/bin/python -m pytest -v
+# 3. Run the automated test suites (35 API tests + 191 E2E tests)
+.venv/bin/python -m pytest -v tests/test_api.py
+.venv/bin/python -m pytest -v --strict-markers tests/e2e/
 
 # 4. Start the FastAPI server
 .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
